@@ -1,0 +1,46 @@
+name: 自动打包 Windows 和 Mac 版本
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install systeminformation esbuild postject
+      - run: mkdir dist
+      - run: npx esbuild server.js --bundle --platform=node --external:node:sea --outfile=dist/bundle.js
+      - run: node --experimental-sea-config sea-config.json
+      - run: node -e "require('fs').copyFileSync(process.execPath, 'dist/硬件配置检测_Windows版.exe')"
+      - run: npx postject dist/硬件配置检测_Windows版.exe NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows版本
+          path: dist/硬件配置检测_Windows版.exe
+
+  build-mac-apple-silicon:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install systeminformation esbuild postject
+      - run: mkdir -p dist
+      - run: npx esbuild server.js --bundle --platform=node --external:node:sea --outfile=dist/bundle.js
+      - run: node --experimental-sea-config sea-config.json
+      - run: cp $(command -v node) dist/硬件配置检测_Mac版.command
+      - run: codesign --remove-signature dist/硬件配置检测_Mac版.command
+      - run: npx postject dist/硬件配置检测_Mac版.command NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 --macho-segment-name NODE_SEA
+      - run: codesign --sign - dist/硬件配置检测_Mac版.command
+      - run: chmod +x dist/硬件配置检测_Mac版.command
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mac版本
+          path: dist/硬件配置检测_Mac版.command
