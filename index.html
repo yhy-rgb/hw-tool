@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>本机硬件与系统精确配置面板</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f7fa; padding: 30px; }
+        .card { max-width: 750px; margin: 0 auto; background: #fff; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); padding: 25px; }
+        h2 { margin-top: 0; color: #1f2329; border-bottom: 1px solid #eee; padding-bottom: 12px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { text-align: left; padding: 12px; border-bottom: 1px solid #f0f0f0; }
+        th { width: 32%; color: #646a73; font-weight: 500; }
+        td { color: #1f2329; font-weight: 600; }
+    </style>
+</head>
+<body>
+<div class="card">
+    <h2>💻 本机精确配置检测结果</h2>
+    <table>
+        <tbody id="info-table">
+            <tr><td colspan="2">正在读取本机精确硬件数据，请稍候（约1~2秒）...</td></tr>
+        </tbody>
+    </table>
+</div>
+
+<script>
+    const labels = {
+        cpuModel: "处理器 (CPU) 型号",
+        cpuPhysicalCores: "CPU 物理核心数",
+        cpuLogicalCores: "CPU 逻辑线程数",
+        memoryTotalGB: "运行内存总容量",
+        memoryAvailableGB: "当前可用内存",
+        diskTotalGB: "物理硬盘总容量",
+        diskPartitions: "硬盘分区详情",
+        osFamily: "操作系统",
+        osVersion: "系统精确版本",
+        osArch: "系统架构",
+        manufacturer: "设备制造商",
+        deviceModel: "设备具体型号",
+        motherboardManufacturer: "主板制造商",
+        motherboardModel: "主板型号",
+        motherboardSerial: "主板序列号",
+        defaultBrowser: "本机默认浏览器",
+        browserVersion: "默认浏览器版本"
+    };
+
+    fetch('/api/info')
+        .then(res => res.json())
+        .then(data => {
+            const tbody = document.getElementById('info-table');
+            tbody.innerHTML = '';
+            for (const [key, label] of Object.entries(labels)) {
+                let val = data[key];
+                if (Array.isArray(val)) val = val.join('<br>');
+                tbody.innerHTML += `<tr><th>${label}</th><td>${val || '未获取到'}</td></tr>`;
+            }
+        })
+        .catch(err => {
+            document.getElementById('info-table').innerHTML = 
+                `<tr><td style="color:red;">读取失败：${err.message}</td></tr>`;
+        });
+</script>
+</body>
+</html>
