@@ -2,9 +2,12 @@
   "name": "hw-tool",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node server.js",
+    "build:sea": "esbuild server.js --bundle --platform=node --external:node:sea --outfile=dist/bundle.js && node --experimental-sea-config sea-config.json",
+    "build:windows": "npm run build:sea && node -e \"require('fs').copyFileSync(process.execPath, process.argv[1])\" dist/hw-tool-windows.exe && postject dist/hw-tool-windows.exe NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"
   },
   "keywords": [],
   "author": "",

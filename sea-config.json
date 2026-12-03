@@ -3,6 +3,7 @@
   "output": "dist/sea-prep.blob",
   "disableExperimentalSEAWarning": true,
   "assets": {
-    "index.html": "index.html"
+    "index.html": "index.html",
+    "env-config.json": "env-config.json"
   }
 }

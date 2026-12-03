@@ -1,13 +1,39 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFile } = require('child_process');
 const si = require('systeminformation');
 
 let sea = null;
 try { sea = require('node:sea'); } catch (e) {}
 
-// 自动判断：如果是打包后的 exe 就从内部读取网页，否则从同级目录读取
+// ================= 1. 读取内置环境配置 =================
+function getEnvConfig() {
+    try {
+        if (sea && sea.isSea()) {
+            return JSON.parse(sea.getAsset('env-config.json', 'utf8'));
+        }
+        const configPath = path.join(__dirname, 'env-config.json');
+        if (fs.existsSync(configPath)) {
+            return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        }
+    } catch (e) {}
+    return { envKey: 'local', envName: '本地开发环境', domain: 'http://127.0.0.1:8080' };
+}
+
+const CURRENT_ENV = getEnvConfig();
+const BACKEND_DOMAIN = CURRENT_ENV.domain.replace(/\/$/, '');
+const { runNetworkTest } = require('./network-test');
+const backendUrl = new URL(BACKEND_DOMAIN);
+const speedTestOptions = {
+    origin: backendUrl.origin,
+    downloadPath: backendUrl.pathname.replace(/\/$/, '') + '/hardwareInfor/download',
+    uploadPath: backendUrl.pathname.replace(/\/$/, '') + '/hardwareInfor/upload',
+    probePath: CURRENT_ENV.speedTest?.probePath || '/',
+    probeMethod: CURRENT_ENV.speedTest?.probeMethod || 'HEAD',
+    udpEchoPort: CURRENT_ENV.speedTest?.udpEchoPort
+};
+
 function getHtmlContent() {
     if (sea && sea.isSea()) {
         return sea.getAsset('index.html', 'utf8');
@@ -15,7 +41,7 @@ function getHtmlContent() {
     return fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 }
 
-// 跨平台获取默认浏览器及精确版本号
+// ================= 3. 辅助采集函数 =================
 function getDefaultBrowser() {
     const platform = process.platform;
     let browser = '未识别';
@@ -26,15 +52,18 @@ function getDefaultBrowser() {
             if (progIdOut.includes('ChromeHTML')) {
                 browser = 'Google Chrome';
                 const verOut = execSync('reg query "HKEY_CURRENT_USER\\Software\\Google\\Chrome\\BLBeacon" /v version', { encoding: 'utf8' });
-                version = verOut.match(/REG_SZ\s+([^\s]+)/)?.[1] || '未知';
+                const m = verOut.match(/REG_SZ\s+([^\s]+)/);
+                version = m ? m[1] : '未知';
             } else if (progIdOut.includes('MSEdgeHTM')) {
                 browser = 'Microsoft Edge';
                 const verOut = execSync('reg query "HKEY_CURRENT_USER\\Software\\Microsoft\\Edge\\BLBeacon" /v version', { encoding: 'utf8' });
-                version = verOut.match(/REG_SZ\s+([^\s]+)/)?.[1] || '未知';
+                const m = verOut.match(/REG_SZ\s+([^\s]+)/);
+                version = m ? m[1] : '未知';
             } else if (progIdOut.includes('FirefoxURL')) {
                 browser = 'Mozilla Firefox';
                 const verOut = execSync('reg query "HKEY_LOCAL_MACHINE\\SOFTWARE\\Mozilla\\Mozilla Firefox" /v CurrentVersion', { encoding: 'utf8' });
-                version = verOut.match(/REG_SZ\s+([^\s]+)/)?.[1] || '未知';
+                const m = verOut.match(/REG_SZ\s+([^\s]+)/);
+                version = m ? m[1] : '未知';
             }
         } else if (platform === 'darwin') {
             let defaultsOut = '';
@@ -51,50 +80,181 @@ function getDefaultBrowser() {
             }
         }
     } catch (err) {}
-    return { defaultBrowser: browser, browserVersion: version };
+    return { defaultBrowserName: browser, defaultBrowserVersion: version };
 }
 
-// 采集硬件与系统精确信息
+async function readHardwareIdentifiers() {
+    if (process.platform === 'darwin') {
+        try {
+            const root = execSync('diskutil info /', { encoding: 'utf8', timeout: 5000 });
+            const store = root.match(/(?:APFS Physical Store|Part of Whole):\s*(disk\d+)(?:s\d+)?/);
+            return store ? { systemDisk: store[1] } : {};
+        } catch { return {}; }
+    }
+    if (process.platform !== 'win32') return {};
+    const command = [
+        '$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1',
+        `$drive = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $env:SystemDrive + "'")`,
+        '$partition = Get-CimAssociatedInstance -InputObject $drive -ResultClassName Win32_DiskPartition | Select-Object -First 1',
+        '$disk = Get-CimAssociatedInstance -InputObject $partition -ResultClassName Win32_DiskDrive | Select-Object -First 1',
+        '[pscustomobject]@{ cpuSerial = $cpu.SerialNumber; cpuIdentifier = $cpu.ProcessorId; diskSerial = $disk.SerialNumber } | ConvertTo-Json -Compress'
+    ].join('; ');
+    return new Promise(resolve => {
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+            { timeout: 8000, windowsHide: true }, (error, stdout) => {
+                if (error) return resolve({});
+                try { resolve(JSON.parse(stdout)); } catch { resolve({}); }
+            });
+    });
+}
+
+function formatOsInstalledTime(date) {
+    return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function getOsInstalledTime() {
+    try {
+        if (process.platform === 'win32') {
+            const out = execSync('reg query "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" /v InstallDate', { encoding: 'utf8' });
+            const match = out.match(/REG_DWORD\s+0x([0-9a-fA-F]+)/);
+            if (match) {
+                const timestampMs = parseInt(match[1], 16) * 1000;
+                return formatOsInstalledTime(new Date(timestampMs));
+            }
+        } else if (process.platform === 'darwin') {
+            const stat = fs.statSync('/var/db/.AppleSetupDone');
+            return formatOsInstalledTime(stat.birthtime);
+        }
+    } catch (e) {}
+    return null;
+}
+
+// ================= 4. 采集本机硬件字段 =================
 async function collectAllInfo() {
-    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard] = await Promise.all([
-        si.cpu(), si.mem(), si.diskLayout(), si.fsSize(), si.osInfo(), si.system(), si.baseboard()
+    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, identifiers] = await Promise.all([
+        si.cpu(), si.mem(), si.diskLayout(), si.fsSize(), si.osInfo(), si.system(), si.baseboard(), si.graphics(),
+        readHardwareIdentifiers()
     ]);
-    const totalDiskBytes = diskLayout.reduce((sum, d) => sum + (d.size || 0), 0);
+
     const browserInfo = getDefaultBrowser();
-    return {
-        cpuModel: `${cpu.manufacturer} ${cpu.brand}`.trim(),
-        cpuPhysicalCores: cpu.physicalCores,
-        cpuLogicalCores: cpu.cores,
-        memoryTotalGB: `${(mem.total / (1024 ** 3)).toFixed(2)} GB`,
-        memoryAvailableGB: `${(mem.available / (1024 ** 3)).toFixed(2)} GB`,
-        diskTotalGB: `${(totalDiskBytes / (1024 ** 3)).toFixed(2)} GB`,
-        diskPartitions: fsSize.filter(p => p.size > 1024 ** 3).map(p => `${p.mount} (总计: ${(p.size / (1024 ** 3)).toFixed(1)} GB, 可用: ${(p.available / (1024 ** 3)).toFixed(1)} GB)`),
-        osFamily: osInfo.distro,
-        osVersion: osInfo.release,
-        osArch: osInfo.arch,
-        manufacturer: system.manufacturer,
-        deviceModel: system.model,
-        motherboardManufacturer: baseboard.manufacturer || '未知',
-        motherboardModel: baseboard.model || '未知',
-        motherboardSerial: baseboard.serial || '未知',
-        defaultBrowser: browserInfo.defaultBrowser,
-        browserVersion: browserInfo.browserVersion
+    const cpuSerialNo = identifiers.cpuSerial?.trim() || cpu.serial?.trim() || 'UNKNOWN_CPU';
+    const boardSerialNo = (baseboard.serial && baseboard.serial.trim()) ? baseboard.serial.trim() : 'UNKNOWN_BOARD';
+
+    const totalDiskBytes = diskLayout.reduce((sum, d) => sum + (d.size || 0), 0);
+    const systemDisk = identifiers.systemDisk && diskLayout.find(disk => disk.device?.replace('/dev/', '') === identifiers.systemDisk);
+    const diskSerialNo = identifiers.diskSerial?.trim() || systemDisk?.serialNum?.trim() || 'UNKNOWN_DISK';
+
+    const diskPartitions = fsSize
+        .filter(p => p.size > 0)
+        .map(p => ({
+            drive_letter: p.mount,
+            total_bytes: Math.round(p.size),
+            available_bytes: Math.round(p.available)
+        }));
+
+    const gpus = (graphics.controllers || []).map(gpu => ({
+        model: gpu.model || null,
+        vramMb: gpu.vram > 0 ? gpu.vram : null
+    }));
+    const displays = (graphics.displays || []).map(display => ({
+        model: display.model || null,
+        width: display.resolutionX || null,
+        height: display.resolutionY || null,
+        refreshRateHz: display.currentRefreshRate || null,
+        isPrimary: Boolean(display.main)
+    }));
+
+    const hardwareData = {
+        cpuSerialNo: cpuSerialNo,
+        diskSerialNo: diskSerialNo,
+        boardSerialNo: boardSerialNo,
+        deviceUid: cpuSerialNo + '+' + boardSerialNo + '+' + diskSerialNo,
+        cpuModel: (cpu.manufacturer + ' ' + cpu.brand).trim(),
+        cpuPhysicalCores: cpu.physicalCores || 0,
+        cpuLogicalThreads: cpu.cores || 0,
+        memoryTotalBytes: Math.round(mem.total || 0),
+        memoryAvailableBytes: Math.round(mem.available || 0),
+        diskTotalBytes: Math.round(totalDiskBytes),
+        diskPartitions: diskPartitions,
+        osName: osInfo.distro || '',
+        osVersion: osInfo.release || '',
+        osArch: osInfo.arch || '',
+        deviceVendor: system.manufacturer || '',
+        deviceModel: system.model || '',
+        boardVendor: baseboard.manufacturer || '',
+        boardModel: baseboard.model || '',
+        defaultBrowserName: browserInfo.defaultBrowserName,
+        defaultBrowserVersion: browserInfo.defaultBrowserVersion,
+        osInstalledTime: getOsInstalledTime(),
+        gpus,
+        displays,
+        cpuIdentifier: identifiers.cpuIdentifier?.trim() || null
     };
+
+    return hardwareData;
 }
 
+// ================= 5. 本地 HTTP 服务与接口路由 =================
 const server = http.createServer(async (req, res) => {
-    if (req.url === '/api/info') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(await collectAllInfo()));
-    } else {
+    try {
+        if (req.url === '/local/hardware-info' && req.method === 'GET') {
+            const data = await collectAllInfo();
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify(data));
+            return;
+        }
+
+        if (req.url === '/local/network-test' && req.method === 'POST') {
+            const result = await runNetworkTest(speedTestOptions);
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify(result));
+            return;
+        }
+
+        if (req.url.startsWith('/hardwareInfor/')) {
+            const targetUrl = BACKEND_DOMAIN + req.url;
+            if (req.method === 'GET') {
+                const backendRes = await fetch(targetUrl, { signal: AbortSignal.timeout(10000) });
+                const text = await backendRes.text();
+                res.writeHead(backendRes.status, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(text);
+            } else if (req.method === 'POST') {
+                let body = '';
+                req.on('data', chunk => { body += chunk; });
+                req.on('end', async () => {
+                    try {
+                        const backendRes = await fetch(targetUrl, {
+                            method: 'POST',
+                            signal: AbortSignal.timeout(15000),
+                            headers: { 'Content-Type': 'application/json' },
+                            body: body
+                        });
+                        const text = await backendRes.text();
+                        res.writeHead(backendRes.status, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(text);
+                    } catch (err) {
+                        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ code: 1, msg: '请求后端保存接口失败 (' + targetUrl + '): ' + err.message }));
+                    }
+                });
+            }
+            return;
+        }
+
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(getHtmlContent());
+    } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ code: 1, msg: err.message }));
     }
 });
 
-const PORT = 18888;
-server.listen(PORT, () => {
-    const url = `http://localhost:${PORT}`;
-    console.log(`服务已启动: ${url}`);
-    execSync(process.platform === 'win32' ? `start ${url}` : `open ${url}`);
+server.listen(0, '127.0.0.1', () => {
+    const port = server.address().port;
+    const url = 'http://127.0.0.1:' + port;
+    console.log('[' + CURRENT_ENV.envName + '] 服务已启动: ' + url + ' -> 目标后端: ' + BACKEND_DOMAIN);
+    const openCmd = process.platform === 'win32' ? ('start ' + url) : ('open ' + url);
+    if (process.env.HW_TOOL_NO_BROWSER !== '1') {
+        try { execSync(openCmd); } catch (e) {}
+    }
 });
