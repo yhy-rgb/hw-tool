@@ -42,6 +42,28 @@ jobs:
           name: Windows_${{ matrix.file_suffix }}
           path: dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe
 
+      - name: 生成 Windows 安装包
+        env:
+          BUILD_ENVIRONMENT: ${{ matrix.env_key }}
+          CLIENT_FILE: 硬件配置检测_Windows_${{ matrix.file_suffix }}.exe
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path -LiteralPath $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path -LiteralPath $compiler)) {
+            $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
+          }
+          $client = (Resolve-Path -LiteralPath (Join-Path 'dist' $env:CLIENT_FILE)).Path
+          & $compiler "/DBuildEnvironment=$env:BUILD_ENVIRONMENT" "/DClientPath=$client" 'installer/hw-tool.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows_安装包_${{ matrix.file_suffix }}
+          path: dist/hw-tool-setup-${{ matrix.env_key }}.exe
+          if-no-files-found: error
+
   build-mac-apple-silicon:
     runs-on: macos-latest
     strategy:
