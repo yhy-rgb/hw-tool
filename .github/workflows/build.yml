@@ -69,6 +69,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - env_key: local
+            env_name: 本地开发环境
+            file_suffix: 本地版
           - env_key: test
             env_name: 测试环境
             domain: http://39.98.42.11/administration
@@ -84,6 +87,7 @@ jobs:
           node-version: '24'
       - run: npm ci
       - name: 写入环境配置 (${{ matrix.env_name }})
+        if: matrix.env_key != 'local'
         env:
           API_BASE_URL: ${{ matrix.domain }}
           SPEED_PROBE_PATH: ${{ vars.HW_SPEED_PROBE_PATH }}
