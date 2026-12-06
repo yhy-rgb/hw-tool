@@ -16,6 +16,7 @@
   "dependencies": {
     "esbuild": "^0.28.2",
     "postject": "^1.0.0-alpha.6",
+    "qrcode": "1.5.4",
     "systeminformation": "^5.33.31"
   }
 }

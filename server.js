@@ -1,7 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { execSync, execFile } = require('child_process');
+const { execSync, execFile, spawn } = require('child_process');
 const si = require('systeminformation');
 
 let sea = null;
@@ -18,12 +18,13 @@ function getEnvConfig() {
             return JSON.parse(fs.readFileSync(configPath, 'utf8'));
         }
     } catch (e) {}
-    return { envKey: 'local', envName: '本地开发环境', domain: 'http://127.0.0.1:8080' };
+    return { envKey: 'local', envName: '本地开发环境', domain: 'http://172.16.10.122:10101/administration' };
 }
 
 const CURRENT_ENV = getEnvConfig();
 const BACKEND_DOMAIN = CURRENT_ENV.domain.replace(/\/$/, '');
 const { runNetworkTest } = require('./network-test');
+const QRCode = require('qrcode');
 const backendUrl = new URL(BACKEND_DOMAIN);
 const speedTestOptions = {
     origin: backendUrl.origin,
@@ -130,6 +131,14 @@ function getOsInstalledTime() {
 }
 
 // ================= 4. 采集本机硬件字段 =================
+function deviceIdentity(cpu, baseboard, diskLayout, identifiers) {
+    const cpuSerialNo = identifiers.cpuSerial?.trim() || cpu.serial?.trim() || 'UNKNOWN_CPU';
+    const boardSerialNo = baseboard.serial?.trim() || 'UNKNOWN_BOARD';
+    const systemDisk = identifiers.systemDisk && diskLayout.find(disk => disk.device?.replace('/dev/', '') === identifiers.systemDisk);
+    const diskSerialNo = identifiers.diskSerial?.trim() || systemDisk?.serialNum?.trim() || 'UNKNOWN_DISK';
+    return { cpuSerialNo, boardSerialNo, diskSerialNo, deviceUid: [cpuSerialNo, boardSerialNo, diskSerialNo].join('+') };
+}
+
 async function collectAllInfo() {
     const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, identifiers] = await Promise.all([
         si.cpu(), si.mem(), si.diskLayout(), si.fsSize(), si.osInfo(), si.system(), si.baseboard(), si.graphics(),
@@ -137,12 +146,8 @@ async function collectAllInfo() {
     ]);
 
     const browserInfo = getDefaultBrowser();
-    const cpuSerialNo = identifiers.cpuSerial?.trim() || cpu.serial?.trim() || 'UNKNOWN_CPU';
-    const boardSerialNo = (baseboard.serial && baseboard.serial.trim()) ? baseboard.serial.trim() : 'UNKNOWN_BOARD';
-
+    const identity = deviceIdentity(cpu, baseboard, diskLayout, identifiers);
     const totalDiskBytes = diskLayout.reduce((sum, d) => sum + (d.size || 0), 0);
-    const systemDisk = identifiers.systemDisk && diskLayout.find(disk => disk.device?.replace('/dev/', '') === identifiers.systemDisk);
-    const diskSerialNo = identifiers.diskSerial?.trim() || systemDisk?.serialNum?.trim() || 'UNKNOWN_DISK';
 
     const diskPartitions = fsSize
         .filter(p => p.size > 0)
@@ -165,10 +170,7 @@ async function collectAllInfo() {
     }));
 
     const hardwareData = {
-        cpuSerialNo: cpuSerialNo,
-        diskSerialNo: diskSerialNo,
-        boardSerialNo: boardSerialNo,
-        deviceUid: cpuSerialNo + '+' + boardSerialNo + '+' + diskSerialNo,
+        ...identity,
         cpuModel: (cpu.manufacturer + ' ' + cpu.brand).trim(),
         cpuPhysicalCores: cpu.physicalCores || 0,
         cpuLogicalThreads: cpu.cores || 0,
@@ -179,7 +181,6 @@ async function collectAllInfo() {
         osName: osInfo.distro || '',
         osVersion: osInfo.release || '',
         osArch: osInfo.arch || '',
-        deviceVendor: system.manufacturer || '',
         deviceModel: system.model || '',
         boardVendor: baseboard.manufacturer || '',
         boardModel: baseboard.model || '',
@@ -197,10 +198,34 @@ async function collectAllInfo() {
 // ================= 5. 本地 HTTP 服务与接口路由 =================
 const server = http.createServer(async (req, res) => {
     try {
+        if (req.url === '/local/device-identity' && req.method === 'GET') {
+            const [cpu, board, disks, identifiers] = await Promise.all([
+                si.cpu(), si.baseboard(), process.platform === 'darwin' ? si.diskLayout() : [],
+                readHardwareIdentifiers()
+            ]);
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(deviceIdentity(cpu, board, disks, identifiers)));
+            return;
+        }
+
         if (req.url === '/local/hardware-info' && req.method === 'GET') {
             const data = await collectAllInfo();
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify(data));
+            return;
+        }
+
+        if (req.method === 'GET' && req.url.startsWith('/local/device-qr?')) {
+            const uid = new URL(req.url, 'http://localhost').searchParams.get('uid');
+            if (!uid || uid.split('+').length < 3) {
+                res.writeHead(400).end();
+                return;
+            }
+            const detail = new URL((CURRENT_ENV.detailBaseUrl || BACKEND_DOMAIN).replace(/\/$/, '') + '/hardwareInfor/deviceDetail');
+            detail.searchParams.set('uid', uid);
+            const image = await QRCode.toDataURL(detail.href, { width: 256, margin: 4 });
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ image }));
             return;
         }
 
@@ -249,12 +274,44 @@ const server = http.createServer(async (req, res) => {
     }
 });
 
+function startWindowsTray(url) {
+    try {
+        const name = 'windows-tray.ps1';
+        const script = sea && sea.isSea()
+            ? sea.getAsset(name, 'utf8')
+            : fs.readFileSync(path.join(__dirname, name), 'utf8');
+        const encoded = Buffer.from(script.replace(/^\uFEFF/, ''), 'utf16le').toString('base64');
+        const tray = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded], {
+            windowsHide: true,
+            env: { ...process.env, HW_TOOL_TRAY_URL: url, HW_TOOL_TRAY_PARENT: String(process.pid) },
+            stdio: ['ignore', 'pipe', 'inherit']
+        });
+        let ready = false;
+        tray.stdout.setEncoding('utf8');
+        tray.stdout.once('data', output => { ready = output.trim() === 'ready'; });
+        tray.on('error', error => console.error('Windows 托盘启动失败:', error.message));
+        tray.on('exit', code => {
+            if (ready && code === 0) {
+                server.close();
+                server.closeAllConnections();
+            } else {
+                console.error('Windows 托盘已停止，退出码:', code);
+            }
+        });
+        process.once('exit', () => tray.kill());
+    } catch (error) {
+        console.error('Windows 托盘启动失败:', error.message);
+    }
+}
+
 server.listen(0, '127.0.0.1', () => {
     const port = server.address().port;
     const url = 'http://127.0.0.1:' + port;
     console.log('[' + CURRENT_ENV.envName + '] 服务已启动: ' + url + ' -> 目标后端: ' + BACKEND_DOMAIN);
     const openCmd = process.platform === 'win32' ? ('start ' + url) : ('open ' + url);
-    if (process.env.HW_TOOL_NO_BROWSER !== '1') {
+    const background = process.argv.includes('--background');
+    if (process.platform === 'win32' && process.env.HW_TOOL_NO_TRAY !== '1') startWindowsTray(url);
+    if (!background && process.env.HW_TOOL_NO_BROWSER !== '1') {
         try { execSync(openCmd); } catch (e) {}
     }
 });

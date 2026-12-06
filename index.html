@@ -32,6 +32,19 @@
     .msg-box { margin-top: 14px; padding: 12px; border-radius: 6px; font-size: 14px; text-align: center; }
     .msg-ok { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
     .msg-err { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+    #qrLabel { text-align: center; }
+    #qrLabel img { display: block; margin: 12px auto; width: 180px; height: 180px; }
+    #qrNumber { overflow-wrap: anywhere; }
+    .qr-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .qr-download { background: #eff6ff; color: #1d4ed8; text-decoration: none; }
+    .qr-download:hover { background: #dbeafe; }
+    @media print {
+      body:has(#qrLabel:not(.hidden)) { margin: 0; background: white; }
+      body:has(#qrLabel:not(.hidden)) .container { margin: 0; padding: 0; box-shadow: none; }
+      body:has(#qrLabel:not(.hidden)) .container > :not(#step-2),
+      body:has(#qrLabel:not(.hidden)) #step-2 > :not(#qrPanel),
+      body:has(#qrLabel:not(.hidden)) #qrPanel > :not(#qrLabel) { display: none; }
+    }
   </style>
 </head>
 <body>
@@ -40,7 +53,7 @@
 
     <!-- 第一步：设备归属信息 -->
     <div id="step-1">
-      <h2>第一步：请填写设备归属信息</h2>
+      <h2>请填写设备归属信息</h2>
 
       <div class="form-group">
         <label>所属地区 <span class="req">*</span></label>
@@ -70,7 +83,6 @@
       <div class="form-group hidden" id="usageGroup">
         <label>设备用途<span class="req">*</span></label>
         <select id="usageSelect" onchange="onUsageChange()">
-          <option value="">-- 请选择设备用途 --</option>
           <option value="1">老师办公</option>
           <option value="2">教室授课</option>
         </select>
@@ -108,6 +120,18 @@
       <div id="hw-content" class="hw-grid hidden"></div>
 
       <button type="button" id="submitBtn" class="btn btn-primary hidden" disabled onclick="submitData()">重试保存</button>
+      <section id="qrPanel" class="hidden">
+        <h2>设备二维码</h2>
+        <p id="qrStatus" aria-live="polite"></p>
+        <div id="qrLabel" class="hidden">
+          <img id="qrImage" alt="扫码查看设备硬件详情">
+          <div id="qrNumber"></div>
+        </div>
+        <div id="qrActions" class="qr-actions hidden">
+          <button class="btn btn-primary" type="button" onclick="window.print()">打印二维码</button>
+          <a id="qrDownload" class="btn btn-primary qr-download" download="设备二维码.png">保存二维码</a>
+        </div>
+      </section>
       <div id="submitMsg" class="msg-box hidden"></div>
     </div>
   </div>
@@ -140,8 +164,11 @@
       try {
         const { data } = await request(api + url, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        byId(id).replaceChildren(new Option(data.length ? '请选择' : '暂无可选项', ''),
-          ...data.map(item => new Option(item[label], item[key])));
+        const select = byId(id);
+        select.replaceChildren(...(data.length
+          ? data.map(item => new Option(item[label], item[key]))
+          : [new Option('暂无可选项', '')]));
+        select.selectedIndex = -1;
       } catch (error) {
         if (!controller.signal.aborted) byId(id).replaceChildren(new Option('加载失败：' + error.message, ''));
       }
@@ -150,13 +177,14 @@
     window.addEventListener('DOMContentLoaded', () => {
       loadList('areaSelect', 'cityInfo', 'cityId', 'cityName');
       loadList('deptSelect', 'deptInfo', 'deptId', 'deptName');
+      byId('usageSelect').selectedIndex = -1;
     });
 
     function onAreaChange() {
       const city = byId('areaSelect').value;
       resetList('schoolSelect', '请先选择地区');
       onSchoolChange();
-      if (city) loadList('schoolSelect', 'schoolInfo?cityId=' + encodeURIComponent(city), 'schId', 'schName');
+      if (city) return loadList('schoolSelect', 'schoolInfo?cityId=' + encodeURIComponent(city), 'schId', 'schName');
     }
 
     function onSchoolChange() {
@@ -181,7 +209,7 @@
       const teaching = isTeachingDepartment() && school && byId('usageSelect').value === '2';
       resetList('classroomSelect', '请选择教室');
       byId('classroomGroup').classList.toggle('hidden', !teaching);
-      if (teaching) loadList('classroomSelect', 'classRoomInfo?schoolId=' + encodeURIComponent(school), 'claRoomId', 'claRoomName');
+      if (teaching) return loadList('classroomSelect', 'classRoomInfo?schoolId=' + encodeURIComponent(school), 'claRoomId', 'claRoomName');
     }
 
     function formatBytes(bytes) {
@@ -203,10 +231,24 @@
         alert('请选择地区、分校、分校性质、部门、用途及适用的教室');
         return;
       }
-      const current = registration = { values: { purpose: null, classroomId: null, ...values, isExternal: Number(external.value) } };
+      const current = registration = {
+        values: {
+          purpose: null,
+          classroomId: null,
+          ...values,
+          cityName: byId('areaSelect').selectedOptions[0]?.text.trim() || null,
+          campusName: byId('schoolSelect').selectedOptions[0]?.text.trim() || null,
+          departmentName: byId('deptSelect').selectedOptions[0]?.text.trim() || null,
+          classroomName: values.classroomId == null ? null : byId('classroomSelect').selectedOptions[0]?.text.trim() || null,
+          isExternal: Number(external.value)
+        }
+      };
       byId('step-1').classList.add('hidden');
       byId('step-2').classList.remove('hidden');
       byId('submitMsg').classList.add('hidden');
+      byId('qrPanel').classList.add('hidden');
+      byId('qrLabel').classList.add('hidden');
+      byId('qrActions').classList.add('hidden');
       byId('submitBtn').classList.add('hidden');
       byId('retestBtn').disabled = true;
       byId('hw-content').classList.add('hidden');
@@ -218,6 +260,7 @@
         const data = await request('/local/hardware-info');
         if (registration !== current) return;
         renderHardware(data);
+        renderDeviceQr(current, data.deviceUid);
         const network = await initialTest;
         if (registration !== current) return;
         const { cpuIdentifier, ...hardware } = data;
@@ -228,8 +271,7 @@
           uploadMbps: network.uploadMbps ?? null,
           idleLatencyMs: network.idleLatencyMs ?? null,
           loadedLatencyMs: network.loadedLatencyMs ?? null,
-          jitterMs: network.jitterMs ?? null,
-          packetLossPct: network.packetLossPct ?? null
+          jitterMs: network.jitterMs ?? null
         };
         await submitData();
       } catch (error) {
@@ -259,7 +301,6 @@
         ['操作系统', data.osName],
         ['系统精确版本', data.osVersion],
         ['系统架构', data.osArch],
-        ['设备制造商', data.deviceVendor],
         ['设备具体型号', data.deviceModel],
         ['主板制造商', data.boardVendor],
         ['主板型号', data.boardModel],
@@ -276,16 +317,16 @@
       ];
 
       byId('hw-content').replaceChildren(...items.map(([name, reading]) => {
-        const card = document.createElement('div');
-        card.className = 'hw-item';
+        const row = document.createElement('div');
+        row.className = 'hw-item';
         const label = document.createElement('div');
         label.className = 'hw-label';
         label.textContent = name;
         const value = document.createElement('div');
         value.className = 'hw-val';
         value.textContent = reading == null || reading === '' ? '未读取到' : reading;
-        card.append(label, value);
-        return card;
+        row.append(label, value);
+        return row;
       }));
       byId('hw-loading').classList.add('hidden');
       byId('hw-content').classList.remove('hidden');
@@ -322,6 +363,25 @@
       byId('retestBtn').disabled = true;
       byId('network-status-detail').textContent = '正在重新测速…';
       return measureNetwork(registration);
+    }
+
+    async function renderDeviceQr(current, uid) {
+      byId('qrPanel').classList.remove('hidden');
+      byId('qrStatus').textContent = '正在生成设备二维码…';
+      try {
+        const { image } = await request('/local/device-qr?uid=' + encodeURIComponent(uid));
+        if (registration !== current) return false;
+        byId('qrImage').src = image;
+        byId('qrDownload').href = image;
+        byId('qrNumber').textContent = '设备编号 ' + uid;
+        byId('qrStatus').textContent = '';
+        byId('qrLabel').classList.remove('hidden');
+        byId('qrActions').classList.remove('hidden');
+        return true;
+      } catch (error) {
+        if (registration === current) byId('qrStatus').textContent = '二维码加载失败：' + error.message;
+        return false;
+      }
     }
 
     async function submitData() {

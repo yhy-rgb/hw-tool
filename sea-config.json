@@ -4,6 +4,7 @@
   "disableExperimentalSEAWarning": true,
   "assets": {
     "index.html": "index.html",
-    "env-config.json": "env-config.json"
+    "env-config.json": "env-config.json",
+    "windows-tray.ps1": "windows-tray.ps1"
   }
 }
