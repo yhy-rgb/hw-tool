@@ -95,12 +95,47 @@ jobs:
         run: |
           node -e "require('fs').writeFileSync('env-config.json', JSON.stringify({ envKey: '${{ matrix.env_key }}', envName: '${{ matrix.env_name }}', domain: process.env.API_BASE_URL, speedTest: { probePath: process.env.SPEED_PROBE_PATH || '/', udpEchoPort: Number(process.env.SPEED_UDP_PORT) || null } }, null, 2))"
       - run: npm run build:sea
-      - run: cp $(command -v node) "dist/硬件配置检测_Mac_${{ matrix.file_suffix }}.command"
-      - run: codesign --remove-signature "dist/硬件配置检测_Mac_${{ matrix.file_suffix }}.command"
-      - run: npx postject "dist/硬件配置检测_Mac_${{ matrix.file_suffix }}.command" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 --macho-segment-name NODE_SEA
-      - run: codesign --sign - "dist/硬件配置检测_Mac_${{ matrix.file_suffix }}.command"
-      - run: chmod +x "dist/硬件配置检测_Mac_${{ matrix.file_suffix }}.command"
+      - name: 生成 Mac DMG 安装镜像
+        shell: bash
+        env:
+          BUILD_ENVIRONMENT: ${{ matrix.env_key }}
+          FILE_SUFFIX: ${{ matrix.file_suffix }}
+        run: |
+          set -euo pipefail
+          staging="dist/dmg-root"
+          name="硬件检测_${FILE_SUFFIX}"
+          app="$staging/$name.app"
+          executable="$app/Contents/MacOS/hw-tool"
+          mkdir -p "$app/Contents/MacOS"
+          cp "$(command -v node)" "$executable"
+          codesign --remove-signature "$executable"
+          npx postject "$executable" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 --macho-segment-name NODE_SEA
+          chmod +x "$executable"
+          version="$(node -p 'require("./package.json").version')"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>hw-tool</string>
+            <key>CFBundleName</key><string>$name</string>
+            <key>CFBundleDisplayName</key><string>$name</string>
+            <key>CFBundleIdentifier</key><string>online.5itt.hw-tool.$BUILD_ENVIRONMENT</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ln -s /Applications "$staging/Applications"
+          image="dist/hw-tool-mac-${BUILD_ENVIRONMENT}.dmg"
+          hdiutil create -ov -format UDZO -srcfolder "$staging" -volname "$name" "$image"
+          hdiutil verify "$image"
       - uses: actions/upload-artifact@v4
         with:
-          name: Mac_${{ matrix.file_suffix }}
-          path: dist/硬件配置检测_Mac_${{ matrix.file_suffix }}.command
+          name: Mac_安装包_${{ matrix.file_suffix }}
+          path: dist/hw-tool-mac-${{ matrix.env_key }}.dmg
+          if-no-files-found: error
