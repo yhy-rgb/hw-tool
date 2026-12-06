@@ -12,6 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - env_key: local
+            env_name: 本地开发环境
+            file_suffix: 本地版
           - env_key: test
             env_name: 测试环境
             domain: http://39.98.42.11/administration
@@ -28,6 +31,7 @@ jobs:
       - run: npm ci
       # 【关键】打包前动态写入当前矩阵环境的配置文件
       - name: 写入环境配置 (${{ matrix.env_name }})
+        if: matrix.env_key != 'local'
         env:
           API_BASE_URL: ${{ matrix.domain }}
           SPEED_PROBE_PATH: ${{ vars.HW_SPEED_PROBE_PATH }}
@@ -37,11 +41,6 @@ jobs:
       - run: npm run build:sea
       - run: node -e "require('fs').copyFileSync(process.execPath, 'dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe')"
       - run: npx postject "dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Windows_${{ matrix.file_suffix }}
-          path: dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe
-
       - name: 生成 Windows 安装包
         env:
           BUILD_ENVIRONMENT: ${{ matrix.env_key }}
