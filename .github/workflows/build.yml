@@ -29,15 +29,27 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
+      - run: npm test
+      - name: 下载并校验测速组件
+        shell: pwsh
+        run: |
+          $archive = 'dist/speedtest-go-win.tar.gz'
+          $url = 'https://github.com/showwin/speedtest-go/releases/download/v1.8.3/speedtest-go_1.8.3_Windows_x86_64.tar.gz'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne '0b7843d2e9582eee4d1c7390a58e86353444bfe35c27b8073ab68711091be96d') {
+            throw '测速组件 SHA256 校验失败'
+          }
+          tar -xzf $archive -C dist speedtest-go.exe LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # 【关键】打包前动态写入当前矩阵环境的配置文件
       - name: 写入环境配置 (${{ matrix.env_name }})
         if: matrix.env_key != 'local'
         env:
           API_BASE_URL: ${{ matrix.domain }}
-          SPEED_PROBE_PATH: ${{ vars.HW_SPEED_PROBE_PATH }}
-          SPEED_UDP_PORT: ${{ vars.HW_SPEED_UDP_PORT }}
         run: |
-          node -e "require('fs').writeFileSync('env-config.json', JSON.stringify({ envKey: '${{ matrix.env_key }}', envName: '${{ matrix.env_name }}', domain: process.env.API_BASE_URL, speedTest: { probePath: process.env.SPEED_PROBE_PATH || '/', udpEchoPort: Number(process.env.SPEED_UDP_PORT) || null } }, null, 2))"
+          node -e "require('fs').writeFileSync('env-config.json', JSON.stringify({ envKey: '${{ matrix.env_key }}', envName: '${{ matrix.env_name }}', domain: process.env.API_BASE_URL }, null, 2))"
       - run: npm run build:sea
       - run: node -e "require('fs').copyFileSync(process.execPath, 'dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe')"
       - run: npx postject "dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
@@ -86,14 +98,22 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
+      - run: npm test
+      - name: 下载并校验测速组件
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/speedtest-go-mac
+          archive="dist/speedtest-go-mac.tar.gz"
+          curl --fail --location --retry 3 --output "$archive" "https://github.com/showwin/speedtest-go/releases/download/v1.8.3/speedtest-go_1.8.3_Darwin_arm64.tar.gz"
+          echo "3900aa9d4c935ae87bd5be7b93bc0f19777f72e02e1997cf0c5f4f4cdd0282bd  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C dist/speedtest-go-mac speedtest-go LICENSE
       - name: 写入环境配置 (${{ matrix.env_name }})
         if: matrix.env_key != 'local'
         env:
           API_BASE_URL: ${{ matrix.domain }}
-          SPEED_PROBE_PATH: ${{ vars.HW_SPEED_PROBE_PATH }}
-          SPEED_UDP_PORT: ${{ vars.HW_SPEED_UDP_PORT }}
         run: |
-          node -e "require('fs').writeFileSync('env-config.json', JSON.stringify({ envKey: '${{ matrix.env_key }}', envName: '${{ matrix.env_name }}', domain: process.env.API_BASE_URL, speedTest: { probePath: process.env.SPEED_PROBE_PATH || '/', udpEchoPort: Number(process.env.SPEED_UDP_PORT) || null } }, null, 2))"
+          node -e "require('fs').writeFileSync('env-config.json', JSON.stringify({ envKey: '${{ matrix.env_key }}', envName: '${{ matrix.env_name }}', domain: process.env.API_BASE_URL }, null, 2))"
       - run: npm run build:sea
       - name: 生成 Mac DMG 安装镜像
         shell: bash
@@ -106,11 +126,15 @@ jobs:
           name="硬件检测_${FILE_SUFFIX}"
           app="$staging/$name.app"
           executable="$app/Contents/MacOS/hw-tool"
-          mkdir -p "$app/Contents/MacOS"
+          speedtest_executable="$app/Contents/MacOS/speedtest-go"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp "$(command -v node)" "$executable"
+          cp dist/speedtest-go-mac/speedtest-go "$speedtest_executable"
+          cp dist/speedtest-go-mac/LICENSE "$app/Contents/Resources/speedtest-go-LICENSE.txt"
           codesign --remove-signature "$executable"
           npx postject "$executable" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 --macho-segment-name NODE_SEA
           chmod +x "$executable"
+          chmod +x "$speedtest_executable"
           version="$(node -p 'require("./package.json").version')"
           cat > "$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -128,6 +152,7 @@ jobs:
           </plist>
           EOF
           plutil -lint "$app/Contents/Info.plist"
+          codesign --force --sign - "$speedtest_executable"
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           ln -s /Applications "$staging/Applications"
