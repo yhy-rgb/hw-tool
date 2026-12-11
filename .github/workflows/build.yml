@@ -17,7 +17,7 @@ jobs:
             file_suffix: 本地版
           - env_key: test
             env_name: 测试环境
-            domain: http://39.98.42.11/administration
+            domain: http://39.98.45.42/administration
             file_suffix: 测试版
           - env_key: prod
             env_name: 正式环境
@@ -74,7 +74,7 @@ jobs:
             file_suffix: 本地版
           - env_key: test
             env_name: 测试环境
-            domain: http://39.98.42.11/administration
+            domain: http://39.98.45.42/administration
             file_suffix: 测试版
           - env_key: prod
             env_name: 正式环境
