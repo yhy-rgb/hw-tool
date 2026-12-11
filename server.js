@@ -25,13 +25,6 @@ const CURRENT_ENV = getEnvConfig();
 const BACKEND_DOMAIN = CURRENT_ENV.domain.replace(/\/$/, '');
 const { runNetworkTest } = require('./network-test');
 const QRCode = require('qrcode');
-const speedTestOptions = {
-    origin: 'https://speed.cloudflare.com',
-    downloadPath: '/__down?bytes=10000000',
-    uploadPath: '/__up',
-    probePath: '/__down?bytes=0',
-    probeMethod: 'GET'
-};
 
 function getHtmlContent() {
     if (sea && sea.isSea()) {
@@ -228,7 +221,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (req.url === '/local/network-test' && req.method === 'POST') {
-            const result = await runNetworkTest(speedTestOptions);
+            const result = await runNetworkTest();
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify(result));
             return;
