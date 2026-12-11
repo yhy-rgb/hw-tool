@@ -2,11 +2,56 @@ const { execFile } = require('node:child_process');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { performance } = require('node:perf_hooks');
+const { setTimeout: delay } = require('node:timers/promises');
 const { measureConfirmedUpload } = require('./network-upload');
 
 const execute = promisify(execFile);
 const round = value => Math.round(value * 100) / 100;
 const validRate = value => Number.isFinite(value) && value > 0;
+
+function getNodeUrl(server) {
+    if (!server.url || !server.host) throw new Error('缺少国内节点地址');
+    const url = new URL(server.url);
+    if (!['http:', 'https:'].includes(url.protocol) ||
+        url.host !== server.host || url.username || url.password) {
+        throw new Error('测速节点地址与国内节点信息不一致');
+    }
+    return url;
+}
+
+async function measureLatency(server, deadline) {
+    const url = new URL('latency.txt', getNodeUrl(server));
+    const samples = [];
+    let warmedUp = false;
+    for (let attempt = 0; attempt < 7; attempt++) {
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0) break;
+        url.searchParams.set('r', `${Date.now()}-${attempt}-${Math.random()}`);
+        const started = performance.now();
+        try {
+            const response = await fetch(url.href, {
+                cache: 'no-store', redirect: 'manual',
+                signal: AbortSignal.timeout(Math.min(2000, remaining))
+            });
+            if (!response.ok) {
+                await response.body?.cancel();
+            } else if ((await response.text()).trim() === 'test=test') {
+                // 排除第一次建连的耗时；样本用毫秒浮点数计算，避免纳秒整数平方溢出。
+                if (warmedUp) samples.push(performance.now() - started);
+                warmedUp = true;
+            }
+        } catch {
+            // 单次连接失败不计入样本，也不能用 0 代替。
+        }
+        if (attempt < 6 && deadline - performance.now() > 100) await delay(100);
+    }
+    if (samples.length < 3) {
+        throw new Error(`延迟与抖动复测采样不足（有效 ${samples.length} 次，需要至少 3 次）`);
+    }
+    const mean = samples.reduce((sum, value) => sum + value, 0) / samples.length;
+    const variance = samples.reduce((sum, value) => sum + (value - mean) ** 2, 0) / samples.length;
+    return { latency: round(mean), jitter: round(Math.sqrt(variance)), count: samples.length };
+}
 
 async function runNetworkTest() {
     const deadline = performance.now() + 75000;
@@ -52,14 +97,24 @@ async function runNetworkTest() {
             result.packetLossPct = round((1 - (loss.sent - loss.dup) / (loss.max + 1)) * 100);
         }
 
+        let latencyError;
+        if (result.idleLatencyMs === null || result.jitterMs === null) {
+            try {
+                // 在上传复测前测量空闲延迟，避免本程序的上传流量干扰采样。
+                const latency = await measureLatency(server, Math.min(deadline, performance.now() + 8000));
+                result.idleLatencyMs = latency.latency;
+                result.jitterMs = latency.jitter;
+                result.latencyMethod = 'http-samples';
+                result.latencySampleCount = latency.count;
+            } catch (error) {
+                latencyError = error.message;
+            }
+        }
+
         let uploadError;
         if (result.uploadMbps === null && server.url && server.host) {
             try {
-                const uploadUrl = new URL(server.url);
-                if (!['http:', 'https:'].includes(uploadUrl.protocol) ||
-                    uploadUrl.host !== server.host || uploadUrl.username || uploadUrl.password) {
-                    throw new Error('上传节点地址与国内节点信息不一致');
-                }
+                const uploadUrl = getNodeUrl(server);
                 const upload = await measureConfirmedUpload(uploadUrl.href, {
                     durationMs: Math.min(12000, deadline - performance.now())
                 });
@@ -70,14 +125,20 @@ async function runNetworkTest() {
             }
         }
 
-        if (result.downloadMbps !== null && result.uploadMbps !== null) {
+        const errors = [];
+        if (result.downloadMbps === null) errors.push('当前国内节点的下载测速未成功，请稍后重试');
+        if (result.uploadMbps === null) {
+            errors.push('当前国内节点的上传测速未成功' + (uploadError ? '：' + uploadError : '，请稍后重试'));
+        }
+        if (result.idleLatencyMs === null || result.jitterMs === null) {
+            errors.push('延迟或网络抖动未测得：' + (latencyError || '组件未返回有效数据'));
+        }
+        if (errors.length === 0) {
             result.status = 'complete';
         } else {
             result.status = result.downloadMbps !== null || result.uploadMbps !== null
                 ? 'partial' : 'failed';
-            result.error = result.uploadMbps === null
-                ? '当前国内节点的上传测速未成功' + (uploadError ? '：' + uploadError : '，请稍后重试')
-                : '当前国内节点的下载测速未成功，请稍后重试';
+            result.error = errors.join('；');
         }
     } catch (error) {
         const detail = String(error.stderr || error.message).trim().slice(0, 500);

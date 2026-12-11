@@ -37,6 +37,57 @@ test('bundled speedtest-go measures only a Chinese server', async () => {
     assert.equal(result.status, 'complete');
 });
 
+test('keeps a valid zero jitter measurement', async () => {
+    const { result } = await runWithOutput({ servers: [{
+        cc: 'CN', country: 'China', dl_speed: 12500000, ul_speed: 2500000,
+        latency: 12000000, jitter: 0
+    }] });
+    assert.equal(result.jitterMs, 0);
+    assert.equal(result.status, 'complete');
+});
+
+test('remeasures invalid jitter with idle samples from the same domestic node', async t => {
+    const { performance } = require('node:perf_hooks');
+    let clock = 0;
+    const durations = [80, 10, 20, 30, 40, 50, 60]; // first response warms up the connection
+    t.mock.method(performance, 'now', () => clock);
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        const target = new URL(url);
+        assert.equal(target.origin, 'http://domestic.example:8080');
+        assert.equal(target.pathname, '/speedtest/latency.txt');
+        assert.equal(options.redirect, 'manual');
+        assert.ok(durations.length > 0);
+        clock += durations.shift();
+        return new Response('test=test\n');
+    });
+    const { result } = await runWithOutput({ servers: [{
+        cc: 'CN', country: 'China', host: 'domestic.example:8080',
+        url: 'http://domestic.example:8080/speedtest/upload.php',
+        dl_speed: 12500000, ul_speed: 2500000,
+        latency: 510000000, jitter: -9223372036854775808
+    }] });
+    assert.equal(result.status, 'complete');
+    assert.equal(result.idleLatencyMs, 35);
+    assert.equal(result.jitterMs, 17.08);
+    assert.equal(result.latencyMethod, 'http-samples');
+    assert.equal(result.latencySampleCount, 6);
+});
+
+test('retains bandwidth and reports incomplete jitter when a node returns an invalid ping response', async t => {
+    t.mock.method(globalThis, 'fetch', async () => new Response('<html>login</html>'));
+    const { result } = await runWithOutput({ servers: [{
+        cc: 'CN', country: 'China', host: 'domestic.example:8080',
+        url: 'http://domestic.example:8080/speedtest/upload.php',
+        dl_speed: 12500000, ul_speed: 2500000, latency: 510000000, jitter: null
+    }] });
+    assert.equal(result.status, 'partial');
+    assert.equal(result.downloadMbps, 100);
+    assert.equal(result.uploadMbps, 20);
+    assert.equal(result.idleLatencyMs, 510);
+    assert.equal(result.jitterMs, null);
+    assert.match(result.error, /抖动.*采样/);
+});
+
 test('rejects a foreign server even if the CLI returns one', async () => {
     const { result } = await runWithOutput({
         servers: [{ cc: 'US', dl_speed: 12500000, ul_speed: 2500000 }]
@@ -94,7 +145,7 @@ test('automatically remeasures missing upload bandwidth against the same domesti
         const { result } = await runWithOutput({ servers: [{
             name: 'Kunshan', cc: 'CN', country: 'China', sponsor: 'Test node',
             host, url: `http://${host}/speedtest/upload.php`,
-            dl_speed: 12500000, ul_speed: -1
+            dl_speed: 12500000, ul_speed: -1, latency: 12000000, jitter: 2000000
         }] });
         assert.equal(result.status, 'complete');
         assert.equal(result.downloadMbps, 100);
