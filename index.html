@@ -334,10 +334,21 @@
 
     async function measureNetwork(current) {
       let result;
+      const startedAt = Date.now();
+      const waiting = setInterval(() => {
+        if (registration !== current) return;
+        const seconds = Math.floor((Date.now() - startedAt) / 1000);
+        byId('network-status-detail').textContent =
+          '正在连接国内节点并测试下载、上传…已等待 ' + seconds + ' 秒（最多约 75 秒）';
+      }, 1000);
       try {
-        result = await request('/local/network-test', { method: 'POST' });
+        result = await request('/local/network-test', {
+          method: 'POST', signal: AbortSignal.timeout(85000)
+        });
       } catch (error) {
         result = { status: 'failed', error: error.message, testedAt: new Date().toISOString() };
+      } finally {
+        clearInterval(waiting);
       }
       if (registration === current) {
         const metrics = [
