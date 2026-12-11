@@ -339,7 +339,7 @@
         if (registration !== current) return;
         const seconds = Math.floor((Date.now() - startedAt) / 1000);
         byId('network-status-detail').textContent =
-          '正在连接国内节点并测试下载、上传…已等待 ' + seconds + ' 秒（最多约 75 秒）';
+          '正在自动选择国内节点并测试上下行带宽，上传失败时会自动复测…已等待 ' + seconds + ' 秒（最多约 75 秒）';
       }, 1000);
       try {
         result = await request('/local/network-test', {
@@ -359,6 +359,7 @@
         byId('network-status-detail').replaceChildren(...[
           result.targetUrl,
           ...metrics.map(([label, key, unit]) => label + '：' + (result[key] == null ? '未测得' : result[key] + ' ' + unit)),
+          result.uploadMethod === 'confirmed-http' ? '上传带宽：通过同一国内节点的小块数据复测获得' : '',
           result.error
         ].filter(Boolean).map(line => {
           const row = document.createElement('div');

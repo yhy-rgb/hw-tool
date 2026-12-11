@@ -1,12 +1,15 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { performance } = require('node:perf_hooks');
+const { measureConfirmedUpload } = require('./network-upload');
 
 const execute = promisify(execFile);
 const round = value => Math.round(value * 100) / 100;
 const validRate = value => Number.isFinite(value) && value > 0;
 
 async function runNetworkTest() {
+    const deadline = performance.now() + 75000;
     const result = {
         targetUrl: '国内测速节点',
         testedAt: new Date().toISOString(),
@@ -49,12 +52,32 @@ async function runNetworkTest() {
             result.packetLossPct = round((1 - (loss.sent - loss.dup) / (loss.max + 1)) * 100);
         }
 
+        let uploadError;
+        if (result.uploadMbps === null && server.url && server.host) {
+            try {
+                const uploadUrl = new URL(server.url);
+                if (!['http:', 'https:'].includes(uploadUrl.protocol) ||
+                    uploadUrl.host !== server.host || uploadUrl.username || uploadUrl.password) {
+                    throw new Error('上传节点地址与国内节点信息不一致');
+                }
+                const upload = await measureConfirmedUpload(uploadUrl.href, {
+                    durationMs: Math.min(12000, deadline - performance.now())
+                });
+                result.uploadMbps = round(upload.mbps);
+                result.uploadMethod = 'confirmed-http';
+            } catch (error) {
+                uploadError = error.message;
+            }
+        }
+
         if (result.downloadMbps !== null && result.uploadMbps !== null) {
             result.status = 'complete';
         } else {
             result.status = result.downloadMbps !== null || result.uploadMbps !== null
                 ? 'partial' : 'failed';
-            result.error = '测速节点未返回完整的上下行带宽';
+            result.error = result.uploadMbps === null
+                ? '当前国内节点的上传测速未成功' + (uploadError ? '：' + uploadError : '，请稍后重试')
+                : '当前国内节点的下载测速未成功，请稍后重试';
         }
     } catch (error) {
         const detail = String(error.stderr || error.message).trim().slice(0, 500);

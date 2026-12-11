@@ -68,3 +68,41 @@ test('reports a stalled domestic node as a timeout', async () => {
     assert.equal(result.status, 'failed');
     assert.match(result.error, /国内测速节点响应超时/);
 });
+
+test('does not send fallback upload data to a host different from the selected domestic node', async () => {
+    const { result } = await runWithOutput({ servers: [{
+        cc: 'CN', country: 'China', host: 'domestic.example:8080',
+        url: 'http://different.example:8080/speedtest/upload.php',
+        dl_speed: 12500000, ul_speed: -1
+    }] });
+    assert.equal(result.status, 'partial');
+    assert.equal(result.downloadMbps, 100);
+    assert.equal(result.uploadMbps, null);
+    assert.match(result.error, /地址.*不一致/);
+});
+
+test('automatically remeasures missing upload bandwidth against the same domestic node', async () => {
+    const http = require('node:http');
+    const server = http.createServer((req, res) => {
+        let size = 0;
+        req.on('data', chunk => { size += chunk.length; });
+        req.on('end', () => setTimeout(() => res.end(`size=${size}\n`), 100));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const host = `127.0.0.1:${server.address().port}`;
+    try {
+        const { result } = await runWithOutput({ servers: [{
+            name: 'Kunshan', cc: 'CN', country: 'China', sponsor: 'Test node',
+            host, url: `http://${host}/speedtest/upload.php`,
+            dl_speed: 12500000, ul_speed: -1
+        }] });
+        assert.equal(result.status, 'complete');
+        assert.equal(result.downloadMbps, 100);
+        assert.ok(result.uploadMbps > 0);
+        assert.equal(result.uploadMethod, 'confirmed-http');
+        assert.equal(result.error, undefined);
+    } finally {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    }
+});
