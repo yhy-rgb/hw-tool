@@ -76,7 +76,8 @@ jobs:
           if-no-files-found: error
 
   build-mac-apple-silicon:
-    runs-on: macos-latest
+    # 使用 Intel 构建机器避开 ARM 队列；最终安装包仍为 Apple Silicon ARM64。
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +109,20 @@ jobs:
           curl --fail --location --retry 3 --output "$archive" "https://github.com/showwin/speedtest-go/releases/download/v1.8.3/speedtest-go_1.8.3_Darwin_arm64.tar.gz"
           echo "3900aa9d4c935ae87bd5be7b93bc0f19777f72e02e1997cf0c5f4f4cdd0282bd  $archive" | shasum -a 256 -c -
           tar -xzf "$archive" -C dist/speedtest-go-mac speedtest-go LICENSE
+      - name: 下载并校验同版本 Apple Silicon Node
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'process.version')"
+          archive="node-${version}-darwin-arm64.tar.gz"
+          mkdir -p dist/node-arm64
+          cd dist/node-arm64
+          curl --fail --location --retry 3 --output "$archive" "https://nodejs.org/dist/${version}/${archive}"
+          curl --fail --location --retry 3 --output SHASUMS256.txt "https://nodejs.org/dist/${version}/SHASUMS256.txt"
+          awk -v file="$archive" '$2 == file { print; found = 1 } END { if (!found) exit 1 }' SHASUMS256.txt > target.sha256
+          shasum -a 256 -c target.sha256
+          tar -xzf "$archive" --strip-components=1 "node-${version}-darwin-arm64/bin/node"
+          test "$(lipo -archs bin/node)" = arm64
       - name: 写入环境配置 (${{ matrix.env_name }})
         if: matrix.env_key != 'local'
         env:
@@ -128,11 +143,13 @@ jobs:
           executable="$app/Contents/MacOS/hw-tool"
           speedtest_executable="$app/Contents/MacOS/speedtest-go"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          cp "$(command -v node)" "$executable"
+          cp dist/node-arm64/bin/node "$executable"
           cp dist/speedtest-go-mac/speedtest-go "$speedtest_executable"
           cp dist/speedtest-go-mac/LICENSE "$app/Contents/Resources/speedtest-go-LICENSE.txt"
           codesign --remove-signature "$executable"
           npx postject "$executable" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 --macho-segment-name NODE_SEA
+          test "$(lipo -archs "$executable")" = arm64
+          test "$(lipo -archs "$speedtest_executable")" = arm64
           chmod +x "$executable"
           chmod +x "$speedtest_executable"
           version="$(node -p 'require("./package.json").version')"
