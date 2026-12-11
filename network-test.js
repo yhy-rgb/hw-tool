@@ -1,39 +1,14 @@
-const { randomBytes } = require('node:crypto');
-const { performance } = require('node:perf_hooks');
+const { execFile } = require('node:child_process');
+const path = require('node:path');
+const { promisify } = require('node:util');
 
-const targetUrl = 'https://speed.cloudflare.com';
-const sampleBytes = 1_000_000;
+const execute = promisify(execFile);
 const round = value => Math.round(value * 100) / 100;
-
-async function measure(path, body) {
-    const start = performance.now();
-    const response = await fetch(targetUrl + path, {
-        method: body ? 'POST' : 'GET',
-        body,
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(15000)
-    });
-    if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error('HTTP ' + response.status);
-    }
-
-    let bytes = 0;
-    for await (const chunk of response.body || []) {
-        bytes += chunk.length;
-        if (bytes > sampleBytes) throw new Error('测速响应超过预期大小');
-    }
-    if (!body && !bytes && path !== '/__down?bytes=0') {
-        throw new Error('下载资源为空');
-    }
-    const duration = performance.now() - start;
-    return { duration, mbps: round((body?.length ?? bytes) * 8 / duration / 1000) };
-}
+const validRate = value => Number.isFinite(value) && value > 0;
 
 async function runNetworkTest() {
     const result = {
-        targetUrl,
+        targetUrl: '国内测速节点',
         testedAt: new Date().toISOString(),
         status: 'failed',
         downloadMbps: null,
@@ -43,35 +18,51 @@ async function runNetworkTest() {
         jitterMs: null,
         packetLossPct: null
     };
-    const errors = [];
-    const idle = [];
-    for (let i = 0; i < 3; i++) {
-        try {
-            idle.push((await measure('/__down?bytes=0')).duration);
-        } catch (error) {
-            errors.push('延迟探测失败：' + error.message);
-            break;
-        }
-    }
-    if (idle.length) result.idleLatencyMs = round(idle.reduce((a, b) => a + b) / idle.length);
-    if (idle.length > 1) {
-        const differences = idle.slice(1).map((sample, i) => Math.abs(sample - idle[i]));
-        result.jitterMs = round(differences.reduce((a, b) => a + b) / differences.length);
-    }
+
+    const executable = process.env.HW_TOOL_SPEEDTEST_GO || path.join(
+        path.dirname(process.execPath),
+        process.platform === 'win32' ? 'speedtest-go.exe' : 'speedtest-go'
+    );
 
     try {
-        result.downloadMbps = (await measure('/__down?bytes=' + sampleBytes)).mbps;
+        const { stdout } = await execute(
+            executable,
+            ['--json', '--filter-cc=CN'],
+            { timeout: 120000, maxBuffer: 1024 * 1024, windowsHide: true }
+        );
+        const server = JSON.parse(stdout).servers?.[0];
+        if (server?.cc !== 'CN' || server.country !== 'China') {
+            throw new Error('没有找到可用的国内测速节点');
+        }
+
+        result.targetUrl = ['国内测速节点', server.name, server.sponsor].filter(Boolean).join(' · ');
+        if (validRate(server.dl_speed)) result.downloadMbps = round(server.dl_speed * 8 / 1e6);
+        if (validRate(server.ul_speed)) result.uploadMbps = round(server.ul_speed * 8 / 1e6);
+        if (Number.isFinite(server.latency) && server.latency >= 0) {
+            result.idleLatencyMs = round(server.latency / 1e6);
+        }
+        if (Number.isFinite(server.jitter) && server.jitter >= 0) {
+            result.jitterMs = round(server.jitter / 1e6);
+        }
+        const loss = server.packet_loss;
+        if (loss?.sent > 0 && loss.max >= 0) {
+            result.packetLossPct = round((1 - (loss.sent - loss.dup) / (loss.max + 1)) * 100);
+        }
+
+        if (result.downloadMbps !== null && result.uploadMbps !== null) {
+            result.status = 'complete';
+        } else {
+            result.status = result.downloadMbps !== null || result.uploadMbps !== null
+                ? 'partial' : 'failed';
+            result.error = '测速节点未返回完整的上下行带宽';
+        }
     } catch (error) {
-        errors.push('下载测速失败：' + error.message);
+        const detail = String(error.stderr || error.message).trim().slice(0, 500);
+        result.error = error.code === 'ENOENT'
+            ? '测速组件缺失，请重新安装硬件检测。'
+            : '测速失败：' + detail;
     }
-    try {
-        result.uploadMbps = (await measure('/__up', randomBytes(sampleBytes))).mbps;
-    } catch (error) {
-        errors.push('上传测速失败：' + error.message);
-    }
-    if (result.downloadMbps !== null && result.uploadMbps !== null) result.status = 'complete';
-    else if (result.downloadMbps !== null || result.uploadMbps !== null || idle.length) result.status = 'partial';
-    if (errors.length) result.error = errors.join('。');
+
     return result;
 }
 
