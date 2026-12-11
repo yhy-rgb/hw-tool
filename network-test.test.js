@@ -2,12 +2,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const childProcess = require('node:child_process');
 
-function runWithOutput(output) {
+function runWithOutput(output, execError = null) {
     const originalExecFile = childProcess.execFile;
     let invoked;
     childProcess.execFile = (file, args, options, callback) => {
         invoked = { file, args, options };
-        callback(null, { stdout: JSON.stringify(output), stderr: '' });
+        callback(execError, { stdout: JSON.stringify(output), stderr: '' });
     };
     delete require.cache[require.resolve('./network-test')];
     const { runNetworkTest } = require('./network-test');
@@ -52,4 +52,19 @@ test('rejects inconsistent country metadata', async () => {
     });
     assert.equal(result.status, 'failed');
     assert.match(result.error, /国内/);
+});
+
+test('limits a stalled domestic speed test to 75 seconds', async () => {
+    const { invoked } = await runWithOutput({
+        servers: [{ cc: 'CN', country: 'China', dl_speed: 1000000, ul_speed: 1000000 }]
+    });
+    assert.equal(invoked.options.timeout, 75000);
+});
+
+test('reports a stalled domestic node as a timeout', async () => {
+    const timeout = new Error('Command failed');
+    timeout.killed = true;
+    const { result } = await runWithOutput({}, timeout);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /国内测速节点响应超时/);
 });

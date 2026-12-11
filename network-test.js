@@ -28,7 +28,7 @@ async function runNetworkTest() {
         const { stdout } = await execute(
             executable,
             ['--json', '--filter-cc=CN'],
-            { timeout: 120000, maxBuffer: 1024 * 1024, windowsHide: true }
+            { timeout: 75000, maxBuffer: 1024 * 1024, windowsHide: true }
         );
         const server = JSON.parse(stdout).servers?.[0];
         if (server?.cc !== 'CN' || server.country !== 'China') {
@@ -60,7 +60,9 @@ async function runNetworkTest() {
         const detail = String(error.stderr || error.message).trim().slice(0, 500);
         result.error = error.code === 'ENOENT'
             ? '测速组件缺失，请重新安装硬件检测。'
-            : '测速失败：' + detail;
+            : error.killed
+                ? '国内测速节点响应超时，请稍后重试。'
+                : '测速失败：' + detail;
     }
 
     return result;
