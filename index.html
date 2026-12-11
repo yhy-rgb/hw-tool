@@ -106,7 +106,7 @@
       <!-- 服务器网络连通性测试卡片 -->
       <div id="network-panel" style="margin-bottom: 18px; padding: 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-          <strong style="font-size: 15px; color: #0f172a;">当前环境网络测速</strong>
+          <strong style="font-size: 15px; color: #0f172a;">本机互联网测速</strong>
           <div>
             <button type="button" id="retestBtn" disabled onclick="retestNetwork()" style="padding: 4px 10px; font-size: 12px; cursor: pointer; border-radius: 4px; border: 1px solid #3b82f6; background: #eff6ff; color: #2563eb;">重新测速</button>
           </div>
@@ -254,7 +254,7 @@
       byId('hw-content').classList.add('hidden');
       byId('hw-loading').classList.remove('hidden');
       byId('hw-loading').textContent = '正在读取本机硬件…';
-      byId('network-status-detail').textContent = '正在测试当前环境…';
+      byId('network-status-detail').textContent = '正在测试本机互联网带宽…';
       const initialTest = measureNetwork(current);
       try {
         const data = await request('/local/hardware-info');

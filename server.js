@@ -25,14 +25,12 @@ const CURRENT_ENV = getEnvConfig();
 const BACKEND_DOMAIN = CURRENT_ENV.domain.replace(/\/$/, '');
 const { runNetworkTest } = require('./network-test');
 const QRCode = require('qrcode');
-const backendUrl = new URL(BACKEND_DOMAIN);
 const speedTestOptions = {
-    origin: backendUrl.origin,
-    downloadPath: backendUrl.pathname.replace(/\/$/, '') + '/hardwareInfor/download',
-    uploadPath: backendUrl.pathname.replace(/\/$/, '') + '/hardwareInfor/upload',
-    probePath: CURRENT_ENV.speedTest?.probePath || '/',
-    probeMethod: CURRENT_ENV.speedTest?.probeMethod || 'HEAD',
-    udpEchoPort: CURRENT_ENV.speedTest?.udpEchoPort
+    origin: 'https://speed.cloudflare.com',
+    downloadPath: '/__down?bytes=10000000',
+    uploadPath: '/__up',
+    probePath: '/__down?bytes=0',
+    probeMethod: 'GET'
 };
 
 function getHtmlContent() {
