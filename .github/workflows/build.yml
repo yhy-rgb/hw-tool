@@ -133,7 +133,15 @@ jobs:
           ln -s /Applications "$staging/Applications"
           image="dist/hw-tool-mac-${BUILD_ENVIRONMENT}.dmg"
           hdiutil create -ov -format UDZO -srcfolder "$staging" -volname "$name" "$image"
-          hdiutil verify "$image"
+          for attempt in 1 2 3; do
+            if hdiutil verify "$image"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$((attempt * 2))"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: Mac_安装包_${{ matrix.file_suffix }}
