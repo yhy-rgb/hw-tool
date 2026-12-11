@@ -4,6 +4,12 @@
 #ifndef ClientPath
   #define ClientPath "..\dist\hw-tool-windows.exe"
 #endif
+#ifndef SpeedtestPath
+  #define SpeedtestPath "..\dist\speedtest-go.exe"
+#endif
+#ifndef SpeedtestLicensePath
+  #define SpeedtestLicensePath "..\dist\LICENSE"
+#endif
 
 [Setup]
 AppId=HwTool-{#BuildEnvironment}
@@ -26,6 +32,8 @@ Name: "autostart"; Description: "登录 Windows 后自动启动硬件检测"
 
 [Files]
 Source: "{#ClientPath}"; DestDir: "{app}"; DestName: "hw-tool-windows.exe"; Flags: ignoreversion
+Source: "{#SpeedtestPath}"; DestDir: "{app}"; DestName: "speedtest-go.exe"; Flags: ignoreversion
+Source: "{#SpeedtestLicensePath}"; DestDir: "{app}"; DestName: "speedtest-go-LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\硬件检测（{#BuildEnvironment}）"; Filename: "{app}\hw-tool-windows.exe"; WorkingDir: "{app}"
