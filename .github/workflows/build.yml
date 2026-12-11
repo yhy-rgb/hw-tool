@@ -132,7 +132,10 @@ jobs:
           codesign --verify --strict "$app"
           ln -s /Applications "$staging/Applications"
           image="dist/hw-tool-mac-${BUILD_ENVIRONMENT}.dmg"
-          hdiutil create -ov -format UDZO -srcfolder "$staging" -volname "$name" "$image"
+          df -h "$staging" "${TMPDIR:-/tmp}"
+          staging_kib="$(du -sk "$staging" | cut -f1)"
+          image_size_mib=$(( (staging_kib + 1023) / 1024 + 64 ))
+          hdiutil create -ov -size "${image_size_mib}m" -format UDZO -srcfolder "$staging" -volname "$name" "$image"
           for attempt in 1 2 3; do
             if hdiutil verify "$image"; then
               break
