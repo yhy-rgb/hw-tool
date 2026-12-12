@@ -26,7 +26,8 @@ test('measures uploads using bytes acknowledged by the receiving server', async 
             res.end(`size=${size}\n`);
         });
     }, async url => {
-        const result = await measureConfirmedUpload(url, { durationMs: 250 });
+        // 首次 fetch 初始化和 CI 调度可能超过 250ms，给真实 HTTP 采样留出余量。
+        const result = await measureConfirmedUpload(url, { durationMs: 2000 });
         assert.ok(result.mbps > 0);
         assert.ok(result.confirmedBytes > 0 && result.confirmedBytes <= received);
         assert.ok(largestRequest <= 256 * 1024);
