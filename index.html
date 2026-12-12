@@ -216,6 +216,17 @@
       return ((bytes || 0) / 1024 ** 3).toFixed(2) + ' GB';
     }
 
+    function networkSaveFields(network) {
+      return {
+        downloadMbps: network.downloadMbps ?? null,
+        uploadMbps: network.uploadMbps ?? null,
+        idleLatencyMs: network.idleLatencyMs ?? null,
+        loadedLatencyMs: network.loadedLatencyMs ?? null,
+        // 保存接口 jitterMs 对应后端 jitter_ms，单位为毫秒。
+        jitterMs: network.jitterMs ?? null
+      };
+    }
+
     async function goToStep2() {
       const external = document.querySelector('input[name="schoolType"]:checked');
       const fields = { regionId: 'areaSelect', campusId: 'schoolSelect', departmentId: 'deptSelect' };
@@ -267,11 +278,7 @@
         current.payload = {
           ...hardware,
           ...current.values,
-          downloadMbps: network.downloadMbps ?? null,
-          uploadMbps: network.uploadMbps ?? null,
-          idleLatencyMs: network.idleLatencyMs ?? null,
-          loadedLatencyMs: network.loadedLatencyMs ?? null,
-          jitterMs: network.jitterMs ?? null
+          ...networkSaveFields(network)
         };
         await submitData();
       } catch (error) {
@@ -372,10 +379,22 @@
       return result;
     }
 
-    function retestNetwork() {
+    async function retestNetwork() {
+      const current = registration;
+      if (!current || current.saving) return;
       byId('retestBtn').disabled = true;
       byId('network-status-detail').textContent = '正在重新测速…';
-      return measureNetwork(registration);
+      const network = await measureNetwork(current);
+      if (registration === current && current.payload) {
+        Object.assign(current.payload, networkSaveFields(network));
+        current.saved = false;
+        byId('submitMsg').className = 'msg-box';
+        byId('submitMsg').textContent = '测速已更新，请保存最新结果。';
+        byId('submitBtn').textContent = '保存最新测速结果';
+        byId('submitBtn').classList.remove('hidden');
+        byId('submitBtn').disabled = false;
+      }
+      return network;
     }
 
     async function renderDeviceQr(current, uid) {
