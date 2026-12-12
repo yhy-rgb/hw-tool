@@ -3,6 +3,9 @@ const fs = require('fs');
 const path = require('path');
 const { execSync, execFile, spawn } = require('child_process');
 const si = require('systeminformation');
+const os = require('node:os');
+const { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails } = require('./hardware-info');
+const { collectNetworkDetails } = require('./network-details');
 
 let sea = null;
 try { sea = require('node:sea'); } catch (e) {}
@@ -131,10 +134,13 @@ function deviceIdentity(cpu, baseboard, diskLayout, identifiers) {
 }
 
 async function collectAllInfo() {
-    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, identifiers] = await Promise.all([
+    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, interfaces, gateway, memoryLayout, networkDetails] = await Promise.all([
         si.cpu(), si.mem(), si.diskLayout(), si.fsSize(), si.osInfo(), si.system(), si.baseboard(), si.graphics(),
-        readHardwareIdentifiers()
+        si.networkInterfaces(true).catch(() => []), si.networkGatewayDefault().catch(() => null),
+        si.memLayout().catch(() => []), collectNetworkDetails()
     ]);
+    // si 的 Windows 网络查询含同步子进程；避免它阻塞标识查询的管道读取和超时处理。
+    const identifiers = await readHardwareIdentifiers();
 
     const browserInfo = getDefaultBrowser();
     const identity = deviceIdentity(cpu, baseboard, diskLayout, identifiers);
@@ -152,16 +158,13 @@ async function collectAllInfo() {
         model: gpu.model || null,
         vramMb: gpu.vram > 0 ? gpu.vram : null
     }));
-    const displays = (graphics.displays || []).map(display => ({
-        model: display.model || null,
-        width: display.resolutionX || null,
-        height: display.resolutionY || null,
-        refreshRateHz: display.currentRefreshRate || null,
-        isPrimary: Boolean(display.main)
-    }));
+    const hardwareDetails = buildHardwareDetails(diskLayout, memoryLayout, graphics.displays,
+        networkDetails.memorySlotCount, networkDetails.displays);
 
     const hardwareData = {
         ...identity,
+        ...buildNetworkInfo(interfaces, os.networkInterfaces(), osInfo.hostname || os.hostname(), gateway, networkDetails),
+        ...hardwareDetails,
         cpuModel: (cpu.manufacturer + ' ' + cpu.brand).trim(),
         cpuPhysicalCores: cpu.physicalCores || 0,
         cpuLogicalThreads: cpu.cores || 0,
@@ -172,14 +175,13 @@ async function collectAllInfo() {
         osName: osInfo.distro || '',
         osVersion: osInfo.release || '',
         osArch: osInfo.arch || '',
-        deviceModel: system.model || '',
+        deviceModel: cleanDeviceModel(system.model),
         boardVendor: baseboard.manufacturer || '',
         boardModel: baseboard.model || '',
         defaultBrowserName: browserInfo.defaultBrowserName,
         defaultBrowserVersion: browserInfo.defaultBrowserVersion,
         osInstalledTime: getOsInstalledTime(),
         gpus,
-        displays,
         cpuIdentifier: identifiers.cpuIdentifier?.trim() || null
     };
 
@@ -190,10 +192,10 @@ async function collectAllInfo() {
 const server = http.createServer(async (req, res) => {
     try {
         if (req.url === '/local/device-identity' && req.method === 'GET') {
-            const [cpu, board, disks, identifiers] = await Promise.all([
+            const [cpu, board, disks] = await Promise.all([
                 si.cpu(), si.baseboard(), process.platform === 'darwin' ? si.diskLayout() : [],
-                readHardwareIdentifiers()
             ]);
+            const identifiers = await readHardwareIdentifiers();
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify(deviceIdentity(cpu, board, disks, identifiers)));
             return;

@@ -1,5 +1,6 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
+const fs = require('node:fs');
 const { promisify } = require('node:util');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -8,6 +9,23 @@ const { measureConfirmedUpload } = require('./network-upload');
 const execute = promisify(execFile);
 const round = value => Math.round(value * 100) / 100;
 const validRate = value => Number.isFinite(value) && value > 0;
+
+function isPackagedApp() {
+    try { return require('node:sea').isSea(); } catch { return false; }
+}
+
+function speedtestExecutable() {
+    if (process.env.HW_TOOL_SPEEDTEST_GO) return process.env.HW_TOOL_SPEEDTEST_GO;
+    const filename = process.platform === 'win32' ? 'speedtest-go.exe' : 'speedtest-go';
+    if (isPackagedApp()) return path.join(path.dirname(process.execPath), filename);
+    const candidates = [path.join(__dirname, 'dist', filename), path.join(__dirname, filename)];
+    return candidates.find(file => fs.existsSync(file)) || candidates[0];
+}
+
+function isLatencyConnectionTimeout(error) {
+    const detail = String(error.stderr || error.message);
+    return /latency/i.test(detail) && /server connect timeout/i.test(detail);
+}
 
 function getNodeUrl(server) {
     if (!server.url || !server.host) throw new Error('缺少国内节点地址');
@@ -67,17 +85,27 @@ async function runNetworkTest() {
         packetLossPct: null
     };
 
-    const executable = process.env.HW_TOOL_SPEEDTEST_GO || path.join(
-        path.dirname(process.execPath),
-        process.platform === 'win32' ? 'speedtest-go.exe' : 'speedtest-go'
-    );
+    const executable = speedtestExecutable();
 
     try {
-        const { stdout } = await execute(
-            executable,
-            ['--json', '--filter-cc=CN'],
-            { timeout: 75000, maxBuffer: 1024 * 1024, windowsHide: true }
-        );
+        let stdout;
+        try {
+            ({ stdout } = await execute(
+                executable,
+                ['--json', '--filter-cc=CN'],
+                { timeout: 75000, maxBuffer: 1024 * 1024, windowsHide: true }
+            ));
+        } catch (error) {
+            const remaining = Math.floor(deadline - performance.now());
+            // 仅重试延迟建连失败，保留国内筛选；不延长总时限，也不反复循环重试。
+            if (!isLatencyConnectionTimeout(error) || remaining < 15000) throw error;
+            result.connectionRetried = true;
+            ({ stdout } = await execute(
+                executable,
+                ['--json', '--filter-cc=CN', '--ping-mode=tcp'],
+                { timeout: remaining, maxBuffer: 1024 * 1024, windowsHide: true }
+            ));
+        }
         const server = JSON.parse(stdout).servers?.[0];
         if (server?.cc !== 'CN' || server.country !== 'China') {
             throw new Error('没有找到可用的国内测速节点');
@@ -143,9 +171,13 @@ async function runNetworkTest() {
     } catch (error) {
         const detail = String(error.stderr || error.message).trim().slice(0, 500);
         result.error = error.code === 'ENOENT'
-            ? '测速组件缺失，请重新安装硬件检测。'
+            ? isPackagedApp()
+                ? '测速组件缺失，请重新安装硬件检测。'
+                : '本地测速组件缺失，请将测速程序放到：' + executable
             : error.killed
                 ? '国内测速节点响应超时，请稍后重试。'
+                : isLatencyConnectionTimeout(error)
+                    ? '国内测速节点连接超时' + (result.connectionRetried ? '，自动重试后仍无法连接' : '') + '。请稍后重试；如启用了代理或 VPN，请检查其国内节点连接线路。'
                 : '测速失败：' + detail;
     }
 

@@ -52,7 +52,8 @@
     <h1>设备归属登记与硬件配置采集</h1>
 
     <!-- 第一步：设备归属信息 -->
-    <div id="step-1">
+    <p id="startup-status" class="loading-tip" aria-live="polite">正在识别设备并查询已登记信息…</p>
+    <div id="step-1" class="hidden">
       <h2>请填写设备归属信息</h2>
 
       <div class="form-group">
@@ -174,11 +175,70 @@
       }
     }
 
-    window.addEventListener('DOMContentLoaded', () => {
-      loadList('areaSelect', 'cityInfo', 'cityId', 'cityName');
-      loadList('deptSelect', 'deptInfo', 'deptId', 'deptName');
+    window.addEventListener('DOMContentLoaded', initializePage);
+
+    async function initializePage() {
+      let values = null;
+      try {
+        const identity = await request('/local/device-identity', { signal: AbortSignal.timeout(15000) });
+        const parts = [identity.cpuSerialNo, identity.boardSerialNo, identity.diskSerialNo];
+        if (parts.some(part => typeof part !== 'string' || !part.trim()) ||
+            identity.deviceUid !== parts.join('+')) throw new Error('设备标识不完整');
+        if (parts.every(part => /^(UNKNOWN_.*|to be filled by o\.?e\.?m\.?|default string|unknown|none|n\/?a|0+)$/i.test(part.trim()))) {
+          throw new Error('未读取到有效硬件序列号，请手动确认设备归属');
+        }
+        const { data } = await request(api + 'deviceRegistration', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(identity), signal: AbortSignal.timeout(12000)
+        });
+        if (data?.deviceUid === identity.deviceUid) values = savedRegistration(data);
+      } catch (error) {
+        byId('startup-status').textContent = '未能确认已登记信息，请填写或确认设备归属。';
+      }
+      if (values) {
+        byId('startup-status').classList.add('hidden');
+        return startDetection({ values });
+      }
+      return showRegistrationForm();
+    }
+
+    function savedRegistration(data) {
+      const values = {};
+      for (const key of ['regionId', 'campusId', 'departmentId', 'isExternal']) {
+        if (data[key] == null || data[key] === '' || !Number.isSafeInteger(Number(data[key])) || Number(data[key]) < 0) return null;
+        values[key] = Number(data[key]);
+      }
+      if (![0, 1].includes(values.isExternal)) return null;
+      values.purpose = data.purpose == null ? null : Number(data.purpose);
+      values.classroomId = data.classroomId == null ? null : Number(data.classroomId);
+      if (values.purpose !== null && ![1, 2].includes(values.purpose)) return null;
+      if (values.classroomId !== null && !Number.isSafeInteger(values.classroomId)) return null;
+      for (const key of ['cityName', 'campusName', 'departmentName', 'classroomName']) values[key] = data[key] || null;
+      const teaching = ['教学部', '教学部门'].includes(values.departmentName?.trim());
+      if (teaching && (values.purpose === null || (values.purpose === 2 && values.classroomId === null))) return null;
+      return values;
+    }
+
+    async function showRegistrationForm(values) {
+      byId('step-1').classList.remove('hidden');
+      byId('step-2').classList.add('hidden');
       byId('usageSelect').selectedIndex = -1;
-    });
+      await Promise.all([
+        loadList('areaSelect', 'cityInfo', 'cityId', 'cityName'),
+        loadList('deptSelect', 'deptInfo', 'deptId', 'deptName')
+      ]);
+      byId('startup-status').classList.add('hidden');
+      if (!values) return;
+      byId('areaSelect').value = String(values.regionId);
+      await onAreaChange();
+      byId('schoolSelect').value = String(values.campusId);
+      byId('deptSelect').value = String(values.departmentId);
+      document.querySelector('input[name="schoolType"][value="' + values.isExternal + '"]').checked = true;
+      onDeptChange();
+      if (values.purpose != null) byId('usageSelect').value = String(values.purpose);
+      await onUsageChange();
+      if (values.classroomId != null) byId('classroomSelect').value = String(values.classroomId);
+    }
 
     function onAreaChange() {
       const city = byId('areaSelect').value;
@@ -242,7 +302,7 @@
         alert('请选择地区、分校、分校性质、部门、用途及适用的教室');
         return;
       }
-      const current = registration = {
+      const current = {
         values: {
           purpose: null,
           classroomId: null,
@@ -254,6 +314,11 @@
           isExternal: Number(external.value)
         }
       };
+      return startDetection(current);
+    }
+
+    async function startDetection(current) {
+      registration = current;
       byId('step-1').classList.add('hidden');
       byId('step-2').classList.remove('hidden');
       byId('submitMsg').classList.add('hidden');
@@ -287,9 +352,9 @@
     }
 
     function backToStep1() {
+      const values = registration?.values;
       registration = null;
-      byId('step-2').classList.add('hidden');
-      byId('step-1').classList.remove('hidden');
+      return showRegistrationForm(values);
     }
 
     function renderHardware(data) {
@@ -297,29 +362,94 @@
         p.drive_letter + '（总计 ' + formatBytes(p.total_bytes) + '，可用 ' + formatBytes(p.available_bytes) + '）'
       ).join('\n');
       const serial = value => value?.startsWith('UNKNOWN_') ? null : value;
+      const model = String(data.deviceModel || '').trim();
+      const placeholderModel = /^(system product name|system model|to be filled by o\.?e\.?m\.?|default string|unknown|none|n\/?a|not specified|not available)$/i.test(model);
+      const disks = (data.physicalDisks || []).map((disk, index) => [
+        '硬盘 ' + (index + 1) + '：' + [disk.manufacturer, disk.model].filter(Boolean).join(' / '),
+        disk.serialNumber ? '序列号：' + disk.serialNumber : '',
+        disk.capacityBytes ? '容量：' + formatBytes(disk.capacityBytes) : '',
+        [disk.mediaType, disk.interfaceType].filter(Boolean).join(' / ')
+      ].filter(Boolean).join('\n')).join('\n\n');
+      const modules = (data.memoryModules || []).map((memory, index) => [
+        (memory.slot || '内存 ' + (index + 1)) + (memory.capacityBytes ? '：' + formatBytes(memory.capacityBytes) : ''),
+        [memory.manufacturer, memory.model, memory.type, memory.clockSpeedMhz ? memory.clockSpeedMhz + ' MHz' : '', memory.formFactor].filter(Boolean).join(' / '),
+        memory.serialNumber ? '序列号：' + memory.serialNumber : ''
+      ].filter(Boolean).join('\n')).join('\n\n');
+      const slots = data.memorySlots;
+      const slotsText = slots?.onboard ? '板载内存，插槽数量不适用' : slots ? [
+        slots.totalSlots != null ? '总插槽：' + slots.totalSlots : '总插槽：未读取到',
+        slots.usedSlots != null ? '已用：' + slots.usedSlots : '',
+        slots.freeSlots != null ? '空闲：' + slots.freeSlots : '空闲：未读取到'
+      ].filter(Boolean).join('，') : '';
+      const exit = data.networkEgress || {};
+      const egressText = [
+        exit.defaultIpv4Interface ? 'IPv4 默认路由接口：' + exit.defaultIpv4Interface : '',
+        exit.defaultIpv6Interface ? 'IPv6 默认路由接口：' + exit.defaultIpv6Interface : '',
+        ...['ipv4','ipv6'].map(family => {
+          const source = exit[family];
+          return source?.localAddress ? family.toUpperCase().replace('IPV','IPv') + ' 查询连接：' +
+            (source.interfaceName || '未匹配网卡') + (source.isVirtual ? '（虚拟网卡）' : '') +
+            '，本地源地址：' + source.localAddress : '';
+        }),
+        '出口信息对应本次公网地址查询连接；启用代理或 VPN 时，不同目标可能使用不同出口。'
+      ].filter(Boolean).join('\n');
+      const networkAdapters = (data.networkAdapters || []).map(adapter => {
+        const kind = adapter.isVirtual ? '虚拟网卡' : adapter.type === 'wireless' ? '无线网卡' : adapter.type === 'wired' ? '有线网卡' : '网卡';
+        const status = adapter.status === 'up' ? '已连接' : adapter.status === 'down' ? '未连接' : '状态未知';
+        return [
+          (adapter.description || adapter.name) + '（' + kind + '，' + status + (adapter.isDefault ? '，默认出口' : '') + '）',
+          adapter.macAddress ? 'MAC：' + adapter.macAddress : '',
+          adapter.manufacturer ? '厂商：' + adapter.manufacturer : '',
+          adapter.model ? '硬件型号：' + adapter.model : '',
+          adapter.driverVersion ? '驱动版本：' + adapter.driverVersion : '',
+          adapter.ipv4Addresses?.length ? 'IPv4：' + adapter.ipv4Addresses.join('、') : '',
+          adapter.ipv6Addresses?.length ? 'IPv6：' + adapter.ipv6Addresses.join('、') : '',
+          adapter.linkSpeedMbps ? '网卡连接速率：' + adapter.linkSpeedMbps + ' Mbps' : '',
+          'DHCP：' + (adapter.dhcpEnabled === true ? '已启用' : adapter.dhcpEnabled === false ? '未启用' : '未读取到'),
+          adapter.dhcpServer ? 'DHCP 服务器：' + adapter.dhcpServer : '',
+          adapter.dnsServers?.length ? 'DNS：' + adapter.dnsServers.join('、') : ''
+        ].filter(Boolean).join('\n');
+      }).join('\n\n');
       const items = [
         ['处理器 (CPU) 型号', data.cpuModel],
         ['CPU 物理核心数', data.cpuPhysicalCores],
         ['CPU 逻辑线程数', data.cpuLogicalThreads],
         ['运行内存总容量', formatBytes(data.memoryTotalBytes)],
         ['当前可用内存', formatBytes(data.memoryAvailableBytes)],
+        ['内存条详情', modules],
+        ['内存插槽', slotsText],
         ['物理硬盘总容量', formatBytes(data.diskTotalBytes)],
+        ['每块物理硬盘', disks],
         ['硬盘分区详情', partitionsText],
         ['操作系统', data.osName],
         ['系统精确版本', data.osVersion],
         ['系统架构', data.osArch],
-        ['设备具体型号', data.deviceModel],
+        ...(model && !placeholderModel ? [['设备具体型号', model]] : []),
+        ['本机名称', data.hostName],
+        ['本机 IPv4 地址', (data.localIpv4Addresses || []).join('\n')],
+        ['本机 IPv6 地址', (data.localIpv6Addresses || []).join('\n')],
+        ['公网出口 IPv4', data.publicIpv4 || exit.ipv4?.error || '未读取到'],
+        ['公网出口 IPv6', data.publicIpv6 || exit.ipv6?.error || '未读取到'],
+        ['默认网关', data.defaultGateway],
+        ['系统 DNS', (data.dnsServers || []).join('\n')],
+        ['实际网络出口', egressText],
+        ['网卡信息', networkAdapters],
         ['主板制造商', data.boardVendor],
         ['主板型号', data.boardModel],
         ['主板序列号', serial(data.boardSerialNo)],
         ['本机默认浏览器', data.defaultBrowserName],
         ['默认浏览器版本', data.defaultBrowserVersion],
         ['系统安装时间', data.osInstalledTime],
-        ['CPU 序列号', serial(data.cpuSerialNo)],
+        ['CPU 序列号', /^(to be filled by o\.?e\.?m\.?|default string|unknown|none|n\/?a|not specified|0+)$/i.test(String(data.cpuSerialNo || '').trim()) ? '硬件未提供有效序列号' : serial(data.cpuSerialNo)],
         ['系统盘序列号', serial(data.diskSerialNo)],
         ['CPU 标识', data.cpuIdentifier],
         ['显卡信息', (data.gpus || []).map(g => (g.model || '未知型号') + (g.vramMb ? ' / ' + g.vramMb + ' MB' : '')).join('\n')],
-        ['显示器信息', (data.displays || []).map(d => [d.model || '未知型号', d.width && d.height ? d.width + ' × ' + d.height : '', d.refreshRateHz ? d.refreshRateHz + ' Hz' : '', d.isPrimary ? '主屏' : ''].filter(Boolean).join(' / ')).join('\n')],
+        ['显示器信息', (data.displays || []).map(d => [
+          [d.manufacturer, d.model || '未知型号'].filter(Boolean).join(' / '),
+          d.serialNumber ? '序列号：' + d.serialNumber : '',
+          d.sizeInches ? '尺寸：约 ' + d.sizeInches + ' 英寸' + (d.widthMm && d.heightMm ? '（' + d.widthMm + ' × ' + d.heightMm + ' mm）' : '') : '',
+          [d.width && d.height ? d.width + ' × ' + d.height : '', d.refreshRateHz ? d.refreshRateHz + ' Hz' : '', d.isPrimary ? '主屏' : ''].filter(Boolean).join(' / ')
+        ].filter(Boolean).join('\n')).join('\n\n')],
         ['设备唯一标识', data.deviceUid]
       ];
 
@@ -368,6 +498,7 @@
           ...metrics.map(([label, key, unit]) => label + '：' + (result[key] == null ? '未测得' : result[key] + ' ' + unit)),
           result.uploadMethod === 'confirmed-http' ? '上传带宽：通过同一国内节点的小块数据复测获得' : '',
           result.latencyMethod === 'http-samples' ? '延迟与抖动：通过同一国内节点的 ' + result.latencySampleCount + ' 次有效采样获得' : '',
+          result.connectionRetried ? '节点连接失败后已自动重试一次' : '',
           result.error
         ].filter(Boolean).map(line => {
           const row = document.createElement('div');

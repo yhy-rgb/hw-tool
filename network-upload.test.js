@@ -66,3 +66,32 @@ test('bounds a stalled upload and does not report unconfirmed socket writes as b
         assert.ok(Date.now() - started < 2000);
     });
 });
+
+test('starts gently and increases concurrency only after upload acknowledgements', async t => {
+    let active = 0;
+    const concurrency = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        concurrency.push(++active);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        active--;
+        return new Response(`size=${options.body.byteLength}\n`);
+    });
+    const result = await measureConfirmedUpload('http://node.example/upload.php', {durationMs:2000});
+    assert.deepEqual(concurrency.slice(0,3), [1,1,1]);
+    assert.ok(Math.max(...concurrency) <= 4);
+    assert.ok(Math.max(...concurrency) > 1);
+    assert.ok(result.mbps > 0);
+});
+
+test('recovers from transient connection errors during the measurement window', async t => {
+    let attempts = 0;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (++attempts <= 8) throw new Error('temporary connection reset');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return new Response(`size=${options.body.byteLength}\n`);
+    });
+    const result = await measureConfirmedUpload('http://node.example/upload.php', {durationMs:2000});
+    assert.ok(result.confirmedBytes > 0);
+    assert.ok(result.samples >= 3);
+    assert.ok(result.mbps > 0);
+});

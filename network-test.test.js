@@ -1,6 +1,16 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const sea = require('node:sea');
+
+function replaceExecFile(t, implementation) {
+    const original = childProcess.execFile;
+    // 不继承 execFile 原生的 promisify.custom，否则 promisify 会绕过测试替身。
+    childProcess.execFile = implementation;
+    t.after(() => { childProcess.execFile = original; });
+}
 
 function runWithOutput(output, execError = null) {
     const originalExecFile = childProcess.execFile;
@@ -35,6 +45,35 @@ test('bundled speedtest-go measures only a Chinese server', async () => {
     assert.equal(result.idleLatencyMs, 12);
     assert.equal(result.jitterMs, 2);
     assert.equal(result.status, 'complete');
+});
+
+test('source runs find the speedtest component in the project dist folder', async t => {
+    const localComponent = path.join(__dirname, 'dist', process.platform === 'win32' ? 'speedtest-go.exe' : 'speedtest-go');
+    t.mock.method(sea, 'isSea', () => false);
+    t.mock.method(fs, 'existsSync', file => file === localComponent);
+    const { result, invoked } = await runWithOutput({servers:[{
+        cc:'CN', country:'China', dl_speed:12500000, ul_speed:2500000,
+        latency:12000000, jitter:2000000
+    }]});
+    assert.equal(invoked.file, localComponent);
+    assert.equal(result.status, 'complete');
+});
+
+test('installed SEA applications use their bundled component instead of a project copy', async t => {
+    t.mock.method(sea, 'isSea', () => true);
+    t.mock.method(fs, 'existsSync', () => true);
+    const { invoked } = await runWithOutput({servers:[{cc:'CN',country:'China',dl_speed:1,ul_speed:1,latency:0,jitter:0}]});
+    assert.equal(invoked.file, path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'speedtest-go.exe' : 'speedtest-go'));
+});
+
+test('missing source-run component reports its local path', async t => {
+    t.mock.method(sea, 'isSea', () => false);
+    t.mock.method(fs, 'existsSync', () => false);
+    const missing = new Error('not found'); missing.code = 'ENOENT';
+    const { result } = await runWithOutput({}, missing);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /dist/);
+    assert.match(result.error, /speedtest-go/);
 });
 
 test('keeps a valid zero jitter measurement', async () => {
@@ -118,6 +157,64 @@ test('reports a stalled domestic node as a timeout', async () => {
     const { result } = await runWithOutput({}, timeout);
     assert.equal(result.status, 'failed');
     assert.match(result.error, /国内测速节点响应超时/);
+});
+
+test('retries a latency connection failure using TCP ping within the original time budget', async t => {
+    const { performance } = require('node:perf_hooks');
+    let clock = 0;
+    const attempts = [];
+    t.mock.method(performance, 'now', () => clock);
+    replaceExecFile(t, (file, args, options, callback) => {
+        attempts.push({args,options});
+        if (attempts.length === 1) {
+            clock = 40000;
+            const error = new Error('Command failed');
+            error.stderr = 'Fatal: latency: --, err: server connect timeout';
+            return callback(error);
+        }
+        callback(null, {stdout:JSON.stringify({servers:[{cc:'CN',country:'China',dl_speed:12500000,ul_speed:2500000,latency:12000000,jitter:2000000}]}),stderr:''});
+    });
+    delete require.cache[require.resolve('./network-test')];
+    const result = await require('./network-test').runNetworkTest();
+    assert.equal(result.status, 'complete');
+    assert.equal(result.downloadMbps, 100);
+    assert.equal(result.uploadMbps, 20);
+    assert.equal(attempts.length, 2);
+    assert.ok(attempts.every(attempt => attempt.args.includes('--filter-cc=CN')));
+    assert.ok(attempts[1].args.includes('--ping-mode=tcp'));
+    assert.ok(attempts[1].options.timeout <= 35000);
+});
+
+test('does not retry when a latency failure has exhausted the overall deadline', async t => {
+    const { performance } = require('node:perf_hooks');
+    let clock = 0;
+    let attempts = 0;
+    t.mock.method(performance, 'now', () => clock);
+    replaceExecFile(t, (file, args, options, callback) => {
+        attempts++; clock = 75000;
+        const error = new Error('Fatal: latency: --, err: server connect timeout');
+        callback(error);
+    });
+    delete require.cache[require.resolve('./network-test')];
+    const result = await require('./network-test').runNetworkTest();
+    assert.equal(attempts, 1);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /国内测速节点.*连接超时/);
+});
+
+test('stops after one failed retry and gives a readable connection error', async t => {
+    let attempts = 0;
+    replaceExecFile(t, (file, args, options, callback) => {
+        attempts++;
+        callback(new Error('Fatal: latency: --, err: server connect timeout'));
+    });
+    delete require.cache[require.resolve('./network-test')];
+    const result = await require('./network-test').runNetworkTest();
+    assert.equal(attempts, 2);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.downloadMbps, null);
+    assert.match(result.error, /国内测速节点.*连接超时/);
+    assert.doesNotMatch(result.error, /Fatal:/);
 });
 
 test('does not send fallback upload data to a host different from the selected domestic node', async () => {
