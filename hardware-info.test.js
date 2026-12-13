@@ -25,14 +25,14 @@ test('collects every address per adapter, labels virtual adapters and excludes l
         lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }]
     }, 'office-pc', '192.168.1.1');
     assert.equal(result.hostName, 'office-pc');
-    assert.equal(result.defaultGateway, '192.168.1.1');
+    assert.equal(Object.hasOwn(result,'defaultGateway'),false);
     assert.deepEqual(result.localIpv4Addresses, ['192.168.1.2', '192.168.1.3']);
-    assert.equal(result.networkAdapters.length, 3);
+    assert.equal(result.networkAdapters.length, 2);
     assert.equal(result.networkAdapters[0].macAddress, 'aa:bb:cc:dd:ee:ff');
     assert.equal(result.networkAdapters[0].linkSpeedMbps, 1000);
     assert.equal(result.networkAdapters[1].macAddress, null);
     assert.equal(result.networkAdapters[1].linkSpeedMbps, null);
-    assert.equal(result.networkAdapters[2].isVirtual, true);
+    assert.equal(result.networkAdapters.some(row => row.isVirtual), false);
 });
 
 test('retains OS adapter addresses if the detailed network collector is unavailable', () => {
@@ -111,9 +111,23 @@ test('joins adapter hardware, DNS, DHCP and observed source routes without label
     assert.equal(result.networkAdapters[0].dhcpEnabled,true);
     assert.deepEqual(result.networkAdapters[0].dnsServers,['192.168.1.1']);
     assert.equal(result.publicIpv4,'1.2.3.4');
-    assert.equal(result.publicIpv6,null);
-    assert.equal(result.networkEgress.ipv4.interfaceName,'Ethernet');
-    assert.equal(result.networkEgress.ipv6.status,'unavailable');
+    assert.equal(Object.hasOwn(result,'publicIpv6'),false);
+    assert.equal(Object.hasOwn(result,'networkEgress'),false);
     const unknown=buildNetworkInfo([], {en0:[{address:'10.0.0.2',internal:false}]},'mac',null);
     assert.equal(unknown.networkAdapters[0].dhcpEnabled,null);
+});
+
+test('removes virtual adapter addresses and virtual route details even when si marks TAP as physical',()=>{
+    const result=buildNetworkInfo([
+        {iface:'Ethernet',virtual:false}, {iface:'SSTAP 1',ifaceName:'TAP-Windows Adapter V9',virtual:false},
+        {iface:'VMware Network Adapter VMnet1',virtual:false}, {iface:'mihomo',virtual:false}, {iface:'awdl0',virtual:false}, {iface:'llw0',virtual:false}
+    ],{Ethernet:[{address:'192.168.1.2',internal:false}],mihomo:[{address:'198.18.0.1',internal:false}]},'pc','198.18.0.2',{
+        adapters:[{name:'mihomo',physicalAdapter:false}],defaultIpv4Interface:'mihomo',
+        publicChecks:{ipv4:{address:'1.2.3.4',localAddress:'198.18.0.1',status:'ok'},ipv6:{address:'2400::1'}}
+    });
+    assert.deepEqual(result.networkAdapters.map(row=>row.name),['Ethernet']);
+    assert.deepEqual(result.localIpv4Addresses,['192.168.1.2']);
+    assert.equal(Object.hasOwn(result,'defaultGateway'),false);
+    assert.equal(Object.hasOwn(result,'networkEgress'),false);
+    assert.equal(result.publicIpv4,'1.2.3.4');
 });

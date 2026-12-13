@@ -3,9 +3,10 @@ const test=require('node:test');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync(require('node:path').join(__dirname,'server.js'),'utf8');
+const {buildDeviceIdentity}=require('./hardware-info');
 const definitions=source.slice(source.indexOf('function deviceIdentity('),source.indexOf('// ================= 5.'));
 
-test('identity collection waits for other probes and retains the system disk rather than the first disk',async()=>{
+test('identity collection waits for other probes and selects a physical disk independently of the OS disk',async()=>{
     const pending=[];
     const probe=value=>new Promise(resolve=>pending.push(()=>resolve(value)));
     const si={};
@@ -15,7 +16,7 @@ test('identity collection waits for other probes and retains the system disk rat
         networkInterfaces:[],networkGatewayDefault:'192.168.1.1',memLayout:[]};
     for(const [name,value] of Object.entries(values))si[name]=()=>probe(value);
     let complete=false;
-    const context=vm.createContext({si,process,os:{networkInterfaces:()=>({}),hostname:()=> 'pc'},
+    const context=vm.createContext({si,process,buildDeviceIdentity,os:{networkInterfaces:()=>({}),hostname:()=> 'pc'},
         readHardwareIdentifiers:async()=>complete?{cpuSerial:'CPU123',cpuIdentifier:'PROCESSOR-FEATURE-ID',diskSerial:'SYSTEM-DISK'}:{},
         collectNetworkDetails:()=>probe({displays:[]}),getDefaultBrowser:()=>({}),getOsInstalledTime:()=>null,
         cleanDeviceModel:value=>value,buildNetworkInfo:()=>({}),buildHardwareDetails:()=>({})});
@@ -23,19 +24,18 @@ test('identity collection waits for other probes and retains the system disk rat
     const result=vm.runInContext('collectAllInfo()',context);
     complete=true;pending.forEach(resolve=>resolve());
     const data=await result;
-    assert.equal(data.cpuSerialNo,'CPU123');
-    assert.equal(data.diskSerialNo,'SYSTEM-DISK');
+    assert.equal(Object.hasOwn(data,'cpuSerialNo'),false);
+    assert.equal(data.diskSerialNo,'DATA-DISK');
     assert.equal(data.cpuIdentifier,'PROCESSOR-FEATURE-ID');
-    assert.equal(data.deviceUid,'CPU123+BOARD123+SYSTEM-DISK');
+    assert.equal(data.deviceUid,'PROCESSOR-FEATURE-ID+BOARD123+DATA-DISK');
 });
 
-test('legacy CPU values remain unchanged in the identity, including absent CPU serials',()=>{
-    const context=vm.createContext({});vm.runInContext(definitions,context);
-    const identity=vm.runInContext('deviceIdentity',context);
-    const raw=identity({}, {serial:'BOARD123'},[],{cpuSerial:'To Be Filled By O.E.M.',cpuIdentifier:'FEATURES',diskSerial:'DISK123'});
-    assert.equal(raw.cpuSerialNo,'To Be Filled By O.E.M.');
-    assert.equal(raw.deviceUid,'To Be Filled By O.E.M.+BOARD123+DISK123');
-    const missing=identity({}, {serial:'BOARD123'},[],{cpuIdentifier:'FEATURES',diskSerial:'DISK123'});
-    assert.equal(missing.cpuSerialNo,'UNKNOWN_CPU');
-    assert.equal(missing.deviceUid,'UNKNOWN_CPU+BOARD123+DISK123');
+test('disk selection ignores array order and USB disks; missing identifiers cannot create a shared placeholder UID',()=>{
+    const disks=[{device:'disk9',serialNum:'B-DRIVE'},{device:'disk0',serialNum:'A-DRIVE'},{device:'disk1',serialNum:'000-USB',interfaceType:'USB'}];
+    const raw=buildDeviceIdentity({}, {serial:'BOARD123'},disks,{cpuSerial:'OLD-SERIAL',cpuIdentifier:'FEATURES',diskSerial:'OS-DISK'});
+    assert.equal(raw.deviceUid,'FEATURES+BOARD123+A-DRIVE');
+    assert.equal(Object.hasOwn(raw,'cpuSerialNo'),false);
+    assert.equal(buildDeviceIdentity({}, {serial:'BOARD123'},disks.reverse(),{cpuIdentifier:'FEATURES'}).deviceUid,raw.deviceUid);
+    assert.equal(buildDeviceIdentity({}, {serial:'To Be Filled By O.E.M.'},disks,{cpuIdentifier:'FEATURES'}).deviceUid,null);
+    assert.equal(buildDeviceIdentity({}, {serial:'BOARD123'},disks,{}).deviceUid,null);
 });

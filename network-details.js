@@ -72,7 +72,6 @@ const windowsScript = String.raw`
 $nics = @(try { Get-CimInstance Win32_NetworkAdapter -ErrorAction Stop } catch {})
 $configs = @(try { Get-CimInstance Win32_NetworkAdapterConfiguration -ErrorAction Stop } catch {})
 $drivers = @(try { Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass='NET'" -ErrorAction Stop } catch {})
-$ipInterfaces = @(try { Get-NetIPInterface -ErrorAction Stop } catch {})
 $adapters = @($nics | ForEach-Object {
     $nic = $_
     $config = $configs | Where-Object { $_.Index -eq $nic.Index } | Select-Object -First 1
@@ -80,20 +79,12 @@ $adapters = @($nics | ForEach-Object {
     [pscustomobject]@{
         name=$nic.NetConnectionID; macAddress=$nic.MACAddress; interfaceIndex=$nic.InterfaceIndex
         manufacturer=$nic.Manufacturer; model=$nic.Name; driverVersion=$driver.DriverVersion
+        physicalAdapter=$nic.PhysicalAdapter; pnpDeviceId=$nic.PNPDeviceID
         dhcpEnabled=$(if ($null -ne $config) { [bool]$config.DHCPEnabled } else { $null })
         dhcpServer=$config.DHCPServer; dnsServers=@($config.DNSServerSearchOrder)
         status=$(if ($nic.NetConnectionStatus -eq 2) { 'up' } elseif ($null -ne $nic.NetConnectionStatus) { 'down' } else { 'unknown' })
     }
 })
-$routes = @(try {
-    Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -or $_.DestinationPrefix -eq '::/0' } | ForEach-Object {
-        $route = $_
-        $ipInterface = $ipInterfaces | Where-Object { $_.InterfaceIndex -eq $route.InterfaceIndex -and $_.AddressFamily -eq $route.AddressFamily } | Select-Object -First 1
-        [pscustomobject]@{ prefix=$route.DestinationPrefix; name=$route.InterfaceAlias; cost=([int]$route.RouteMetric + [int]$ipInterface.InterfaceMetric) }
-    }
-} catch {})
-$default4 = $routes | Where-Object prefix -eq '0.0.0.0/0' | Sort-Object cost | Select-Object -First 1
-$default6 = $routes | Where-Object prefix -eq '::/0' | Sort-Object cost | Select-Object -First 1
 $slotCount = try { (Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Measure-Object MemoryDevices -Sum).Sum } catch { $null }
 function Decode-MonitorText($value) { -join @($value | Where-Object { $_ -gt 0 } | ForEach-Object { [char]$_ }) }
 $monitorSizes = @(try { Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop } catch {})
@@ -109,7 +100,7 @@ $monitors = @(try {
         }
     }
 } catch {})
-[pscustomobject]@{ adapters=$adapters; memorySlotCount=$slotCount; displays=$monitors; defaultIpv4Interface=$default4.name; defaultIpv6Interface=$default6.name } | ConvertTo-Json -Depth 7 -Compress
+[pscustomobject]@{ adapters=$adapters; memorySlotCount=$slotCount; displays=$monitors } | ConvertTo-Json -Depth 7 -Compress
 `;
 
 function parseMacNetworkProfile(profile) {
@@ -131,16 +122,12 @@ async function collectPlatformDetails() {
             return JSON.parse(stdout.replace(/^\uFEFF/, '').trim());
         }
         if (process.platform === 'darwin') {
-            const [profile,route4,route6,systemDns] = await Promise.all([
+            const [profile,systemDns] = await Promise.all([
                 execute('/usr/sbin/system_profiler',['SPNetworkDataType','-json'], options).catch(() => ({stdout:'{}'})),
-                execute('/sbin/route',['-n','get','default'], options).catch(() => ({stdout:''})),
-                execute('/sbin/route',['-n','get','-inet6','default'], options).catch(() => ({stdout:''})),
                 execute('/usr/sbin/scutil',['--dns'], options).catch(() => ({stdout:''}))
             ]);
             return {
                 ...parseMacNetworkProfile(JSON.parse(profile.stdout)),
-                defaultIpv4Interface: route4.stdout.match(/interface:\s*(\S+)/)?.[1] || null,
-                defaultIpv6Interface: route6.stdout.match(/interface:\s*(\S+)/)?.[1] || null,
                 dnsServers: [...new Set([...systemDns.stdout.matchAll(/nameserver\[\d+\]\s*:\s*(\S+)/g)].map(match => match[1]))]
             };
         }
@@ -149,19 +136,16 @@ async function collectPlatformDetails() {
 }
 
 async function collectNetworkDetails() {
-    const [platform,ipv4,ipv6] = await Promise.all([
+    const [platform,ipv4] = await Promise.all([
         collectPlatformDetails(),
         queryPublicAddress('https://test.ustc.edu.cn/backend/getIP.php',4).then(result =>
-            result.status === 'ok' ? result : queryPublicAddress('https://ip.3322.net/',4)),
-        queryPublicAddress('https://test6.ustc.edu.cn/backend/getIP.php',6)
+            result.status === 'ok' ? result : queryPublicAddress('https://ip.3322.net/',4))
     ]);
     let fallbackDns = [];
     try { fallbackDns = new dns.Resolver().getServers(); } catch {}
-    const defaultAdapter = (platform.adapters || []).find(row => row.name === platform.defaultIpv4Interface);
     const platformDns = (platform.dnsServers || []).filter(Boolean);
-    const adapterDns = (defaultAdapter?.dnsServers || []).filter(Boolean);
-    return { ...platform, dnsServers: platformDns.length ? platformDns : adapterDns.length ? adapterDns : fallbackDns,
-        publicChecks: { ipv4, ipv6 } };
+    return { ...platform, dnsServers: platformDns.length ? platformDns : fallbackDns,
+        publicChecks: { ipv4: { address: ipv4.address, status: ipv4.status, error: ipv4.error } } };
 }
 
 module.exports = { queryPublicAddress, parseMacNetworkProfile, collectNetworkDetails };
