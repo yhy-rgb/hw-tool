@@ -4,7 +4,7 @@ const path = require('path');
 const { execSync, execFile, spawn } = require('child_process');
 const si = require('systeminformation');
 const os = require('node:os');
-const { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails } = require('./hardware-info');
+const { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails, buildDeviceIdentity } = require('./hardware-info');
 const { collectNetworkDetails } = require('./network-details');
 
 let sea = null;
@@ -79,20 +79,10 @@ function getDefaultBrowser() {
 }
 
 async function readHardwareIdentifiers() {
-    if (process.platform === 'darwin') {
-        try {
-            const root = execSync('diskutil info /', { encoding: 'utf8', timeout: 5000 });
-            const store = root.match(/(?:APFS Physical Store|Part of Whole):\s*(disk\d+)(?:s\d+)?/);
-            return store ? { systemDisk: store[1] } : {};
-        } catch { return {}; }
-    }
     if (process.platform !== 'win32') return {};
     const command = [
         '$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1',
-        `$drive = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $env:SystemDrive + "'")`,
-        '$partition = Get-CimAssociatedInstance -InputObject $drive -ResultClassName Win32_DiskPartition | Select-Object -First 1',
-        '$disk = Get-CimAssociatedInstance -InputObject $partition -ResultClassName Win32_DiskDrive | Select-Object -First 1',
-        '[pscustomobject]@{ cpuSerial = $cpu.SerialNumber; cpuIdentifier = $cpu.ProcessorId; diskSerial = $disk.SerialNumber } | ConvertTo-Json -Compress'
+        '[pscustomobject]@{ cpuIdentifier = $cpu.ProcessorId } | ConvertTo-Json -Compress'
     ].join('; ');
     return new Promise(resolve => {
         execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
@@ -126,17 +116,13 @@ function getOsInstalledTime() {
 
 // ================= 4. 采集本机硬件字段 =================
 function deviceIdentity(cpu, baseboard, diskLayout, identifiers) {
-    const cpuSerialNo = identifiers.cpuSerial?.trim() || cpu.serial?.trim() || 'UNKNOWN_CPU';
-    const boardSerialNo = baseboard.serial?.trim() || 'UNKNOWN_BOARD';
-    const systemDisk = identifiers.systemDisk && diskLayout.find(disk => disk.device?.replace('/dev/', '') === identifiers.systemDisk);
-    const diskSerialNo = identifiers.diskSerial?.trim() || systemDisk?.serialNum?.trim() || 'UNKNOWN_DISK';
-    return { cpuSerialNo, boardSerialNo, diskSerialNo, deviceUid: [cpuSerialNo, boardSerialNo, diskSerialNo].join('+') };
+    return buildDeviceIdentity(cpu, baseboard, diskLayout, identifiers);
 }
 
 async function collectAllInfo() {
-    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, interfaces, gateway, memoryLayout, networkDetails] = await Promise.all([
+    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, interfaces, memoryLayout, networkDetails] = await Promise.all([
         si.cpu(), si.mem(), si.diskLayout(), si.fsSize(), si.osInfo(), si.system(), si.baseboard(), si.graphics(),
-        si.networkInterfaces(true).catch(() => []), si.networkGatewayDefault().catch(() => null),
+        si.networkInterfaces(true).catch(() => []),
         si.memLayout().catch(() => []), collectNetworkDetails()
     ]);
     // si 的 Windows 网络查询含同步子进程；避免它阻塞标识查询的管道读取和超时处理。
@@ -163,7 +149,7 @@ async function collectAllInfo() {
 
     const hardwareData = {
         ...identity,
-        ...buildNetworkInfo(interfaces, os.networkInterfaces(), osInfo.hostname || os.hostname(), gateway, networkDetails),
+        ...buildNetworkInfo(interfaces, os.networkInterfaces(), osInfo.hostname || os.hostname(), null, networkDetails),
         ...hardwareDetails,
         cpuModel: (cpu.manufacturer + ' ' + cpu.brand).trim(),
         cpuPhysicalCores: cpu.physicalCores || 0,
@@ -181,8 +167,7 @@ async function collectAllInfo() {
         defaultBrowserName: browserInfo.defaultBrowserName,
         defaultBrowserVersion: browserInfo.defaultBrowserVersion,
         osInstalledTime: getOsInstalledTime(),
-        gpus,
-        cpuIdentifier: identifiers.cpuIdentifier?.trim() || null
+        gpus
     };
 
     return hardwareData;
@@ -193,7 +178,7 @@ const server = http.createServer(async (req, res) => {
     try {
         if (req.url === '/local/device-identity' && req.method === 'GET') {
             const [cpu, board, disks] = await Promise.all([
-                si.cpu(), si.baseboard(), process.platform === 'darwin' ? si.diskLayout() : [],
+                si.cpu(), si.baseboard(), si.diskLayout(),
             ]);
             const identifiers = await readHardwareIdentifiers();
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });

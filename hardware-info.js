@@ -16,6 +16,27 @@ const text = value => {
 const positive = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
 const list = value => Array.isArray(value) ? value : [];
 
+function buildDeviceIdentity(cpu, baseboard, disks, identifiers = {}) {
+    const valid = value => {
+        const cleaned = text(value);
+        return cleaned && cleanDeviceModel(cleaned) && !/^(UNKNOWN_.*|0+|f{8,})$/i.test(cleaned) && !cleaned.includes('+') ? cleaned : null;
+    };
+    const cpuIdentifier = valid(identifiers.cpuIdentifier);
+    const boardSerialNo = valid(baseboard.serial);
+    const serials = list(disks).filter(disk => !/usb/i.test(disk.interfaceType || '') && disk.removable !== true)
+        .map(disk => valid(disk.serialNum)).filter(Boolean).sort();
+    const diskSerialNo = serials[0] || null;
+    return { cpuIdentifier, boardSerialNo, diskSerialNo,
+        deviceUid: cpuIdentifier && boardSerialNo && diskSerialNo ? [cpuIdentifier,boardSerialNo,diskSerialNo].join('+') : null };
+}
+
+function isVirtualAdapter(row, extra = {}) {
+    const label = [row.iface,row.ifaceName,extra.name,extra.model,extra.manufacturer].filter(Boolean).join(' ');
+    return row.virtual === true || extra.physicalAdapter === false ||
+        /^(ROOT|SWD)\\/i.test(extra.pnpDeviceId || '') ||
+        /vmware|hyper-v|vethernet|virtualbox|vbox|\bvirtual\b|\btap[-\s]|sstap|wintun|wireguard|mihomo|\btunnel\b|\bloopback\b|\b(?:utun|tun|tap|veth|awdl|llw|anpi|ipsec|gif|stf)\d+\b|\b(?:docker|bridge|br-)\d*/i.test(label);
+}
+
 function buildHardwareDetails(disks, memory, displays, slotCount, displayDetails = [], platform = process.platform) {
     const modules = list(memory).filter(row => positive(row.size));
     const hasOnboard = modules.some(row => /^(soc|smd|bga|chip)$/i.test(row.formFactor || ''));
@@ -79,10 +100,13 @@ function buildNetworkInfo(interfaces, addresses, hostName, gateway, details = {}
         const mac = (row.mac || entries.find(entry => entry.mac)?.mac || '').replace(/-/g, ':').toLowerCase();
         const extra = list(details.adapters).find(detail => detail.name === name ||
             (mac && detail.macAddress?.replace(/-/g, ':').toLowerCase() === mac)) || {};
+        if (isVirtualAdapter(row,extra)) {
+            continue;
+        }
         adapters.push({
             name, description: row.ifaceName || name,
             type: extra.type || row.type || null, status: extra.status || row.operstate || 'unknown',
-            isDefault: details.defaultIpv4Interface ? details.defaultIpv4Interface === name : Boolean(row.default), isVirtual: Boolean(row.virtual),
+            isVirtual: false,
             macAddress: /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac) && mac !== '00:00:00:00:00:00' ? mac : null,
             ipv4Addresses: [...new Set(ipv4)], ipv6Addresses: [...new Set(ipv6)],
             linkSpeedMbps: Number.isFinite(row.speed) && row.speed > 0 ? row.speed : null,
@@ -92,24 +116,14 @@ function buildNetworkInfo(interfaces, addresses, hostName, gateway, details = {}
             interfaceIndex: positive(extra.interfaceIndex)
         });
     }
-    const defaultIpv4 = details.defaultIpv4Interface || adapters.find(row => row.isDefault)?.name || null;
-    function egress(check) {
-        const value = check || { address: null, status: 'unavailable', error: '公网地址尚未检测' };
-        const adapter = value.localAddress && adapters.find(row => [...row.ipv4Addresses, ...row.ipv6Addresses].includes(value.localAddress.replace(/%.+$/, '').replace(/^::ffff:/, '')));
-        return { ...value, interfaceName: adapter?.name || null, isVirtual: adapter ? adapter.isVirtual : null };
-    }
-    const ipv4 = egress(details.publicChecks?.ipv4);
-    const ipv6 = egress(details.publicChecks?.ipv6);
     return {
         hostName: hostName || null,
-        defaultGateway: gateway || null,
         localIpv4Addresses: [...new Set(adapters.flatMap(row => row.ipv4Addresses))],
         localIpv6Addresses: [...new Set(adapters.flatMap(row => row.ipv6Addresses))],
         networkAdapters: adapters,
         dnsServers: [...new Set(list(details.dnsServers).filter(ip => isIP(ip)))],
-        publicIpv4: ipv4.address || null, publicIpv6: ipv6.address || null,
-        networkEgress: { defaultIpv4Interface: defaultIpv4, defaultIpv6Interface: details.defaultIpv6Interface || null, ipv4, ipv6 }
+        publicIpv4: details.publicChecks?.ipv4?.address || null
     };
 }
 
-module.exports = { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails };
+module.exports = { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails, buildDeviceIdentity, isVirtualAdapter };

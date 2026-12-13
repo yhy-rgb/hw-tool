@@ -181,7 +181,7 @@
       let values = null;
       try {
         const identity = await request('/local/device-identity', { signal: AbortSignal.timeout(15000) });
-        const parts = [identity.cpuSerialNo, identity.boardSerialNo, identity.diskSerialNo];
+        const parts = [identity.cpuIdentifier, identity.boardSerialNo, identity.diskSerialNo];
         if (parts.some(part => typeof part !== 'string' || !part.trim()) ||
             identity.deviceUid !== parts.join('+')) throw new Error('设备标识不完整');
         if (parts.every(part => /^(UNKNOWN_.*|to be filled by o\.?e\.?m\.?|default string|unknown|none|n\/?a|0+)$/i.test(part.trim()))) {
@@ -339,7 +339,8 @@
         renderDeviceQr(current, data.deviceUid);
         const network = await initialTest;
         if (registration !== current) return;
-        const { cpuIdentifier, ...hardware } = data;
+        if (!data.deviceUid) throw new Error('CPU 标识、主板序列号或硬盘序列号未读取到，无法生成设备编号，请重新检测');
+        const { cpuSerialNo, publicIpv6, defaultGateway, networkEgress, ...hardware } = data;
         current.payload = {
           ...hardware,
           ...current.values,
@@ -347,7 +348,10 @@
         };
         await submitData();
       } catch (error) {
-        if (registration === current) byId('hw-loading').textContent = '采集失败：' + error.message;
+        if (registration === current) {
+          byId('hw-loading').classList.remove('hidden');
+          byId('hw-loading').textContent = '采集失败：' + error.message;
+        }
       }
     }
 
@@ -381,23 +385,11 @@
         slots.usedSlots != null ? '已用：' + slots.usedSlots : '',
         slots.freeSlots != null ? '空闲：' + slots.freeSlots : '空闲：未读取到'
       ].filter(Boolean).join('，') : '';
-      const exit = data.networkEgress || {};
-      const egressText = [
-        exit.defaultIpv4Interface ? 'IPv4 默认路由接口：' + exit.defaultIpv4Interface : '',
-        exit.defaultIpv6Interface ? 'IPv6 默认路由接口：' + exit.defaultIpv6Interface : '',
-        ...['ipv4','ipv6'].map(family => {
-          const source = exit[family];
-          return source?.localAddress ? family.toUpperCase().replace('IPV','IPv') + ' 查询连接：' +
-            (source.interfaceName || '未匹配网卡') + (source.isVirtual ? '（虚拟网卡）' : '') +
-            '，本地源地址：' + source.localAddress : '';
-        }),
-        '出口信息对应本次公网地址查询连接；启用代理或 VPN 时，不同目标可能使用不同出口。'
-      ].filter(Boolean).join('\n');
       const networkAdapters = (data.networkAdapters || []).map(adapter => {
         const kind = adapter.isVirtual ? '虚拟网卡' : adapter.type === 'wireless' ? '无线网卡' : adapter.type === 'wired' ? '有线网卡' : '网卡';
         const status = adapter.status === 'up' ? '已连接' : adapter.status === 'down' ? '未连接' : '状态未知';
         return [
-          (adapter.description || adapter.name) + '（' + kind + '，' + status + (adapter.isDefault ? '，默认出口' : '') + '）',
+          (adapter.description || adapter.name) + '（' + kind + '，' + status + '）',
           adapter.macAddress ? 'MAC：' + adapter.macAddress : '',
           adapter.manufacturer ? '厂商：' + adapter.manufacturer : '',
           adapter.model ? '硬件型号：' + adapter.model : '',
@@ -428,11 +420,8 @@
         ['本机名称', data.hostName],
         ['本机 IPv4 地址', (data.localIpv4Addresses || []).join('\n')],
         ['本机 IPv6 地址', (data.localIpv6Addresses || []).join('\n')],
-        ['公网出口 IPv4', data.publicIpv4 || exit.ipv4?.error || '未读取到'],
-        ['公网出口 IPv6', data.publicIpv6 || exit.ipv6?.error || '未读取到'],
-        ['默认网关', data.defaultGateway],
+        ['公网出口 IPv4', data.publicIpv4 || '未读取到'],
         ['系统 DNS', (data.dnsServers || []).join('\n')],
-        ['实际网络出口', egressText],
         ['网卡信息', networkAdapters],
         ['主板制造商', data.boardVendor],
         ['主板型号', data.boardModel],
@@ -440,8 +429,7 @@
         ['本机默认浏览器', data.defaultBrowserName],
         ['默认浏览器版本', data.defaultBrowserVersion],
         ['系统安装时间', data.osInstalledTime],
-        ['CPU 序列号', /^(to be filled by o\.?e\.?m\.?|default string|unknown|none|n\/?a|not specified|0+)$/i.test(String(data.cpuSerialNo || '').trim()) ? '硬件未提供有效序列号' : serial(data.cpuSerialNo)],
-        ['系统盘序列号', serial(data.diskSerialNo)],
+        ['硬盘序列号', serial(data.diskSerialNo)],
         ['CPU 标识', data.cpuIdentifier],
         ['显卡信息', (data.gpus || []).map(g => (g.model || '未知型号') + (g.vramMb ? ' / ' + g.vramMb + ' MB' : '')).join('\n')],
         ['显示器信息', (data.displays || []).map(d => [
@@ -529,6 +517,7 @@
     }
 
     async function renderDeviceQr(current, uid) {
+      if (!uid) return false;
       byId('qrPanel').classList.remove('hidden');
       byId('qrStatus').textContent = '正在生成设备二维码…';
       try {

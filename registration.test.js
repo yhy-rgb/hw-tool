@@ -3,7 +3,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const script = fs.readFileSync(require('node:path').join(__dirname, 'index.html'), 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
-const identity = { cpuSerialNo: 'CPU123', boardSerialNo: 'BOARD123', diskSerialNo: 'DISK123', deviceUid: 'CPU123+BOARD123+DISK123' };
+const identity = { cpuIdentifier: 'CPU123', boardSerialNo: 'BOARD123', diskSerialNo: 'DISK123', deviceUid: 'CPU123+BOARD123+DISK123' };
 const existing = { ...identity, regionId: 1, campusId: 2, departmentId: 3, isExternal: 0, purpose: null, cityName: '地区', campusName: '分校', departmentName: '行政部' };
 
 function page({ record = existing, lookupFails = false, model = 'System Product Name', deviceIdentity = identity, hardware = {} } = {}) {
@@ -66,9 +66,8 @@ test('renders and saves component inventory, public IP, DNS, DHCP and actual con
         memoryModules:[{slot:'DIMM1',manufacturer:'RAMBrand',capacityBytes:16*1024**3,type:'DDR4',clockSpeedMhz:3200}],
         memorySlots:{totalSlots:4,usedSlots:1,freeSlots:3,onboard:false},
         displays:[{model:'Screen',manufacturer:'DEL',serialNumber:'DISPLAY-X',widthMm:527,heightMm:296,sizeInches:23.8,width:1920,height:1080,refreshRateHz:60}],
-        publicIpv4:'1.2.3.4',publicIpv6:null,dnsServers:['192.168.1.1'],
+        publicIpv4:'1.2.3.4',dnsServers:['192.168.1.1'],
         networkAdapters:[{name:'Ethernet',manufacturer:'NICBrand',model:'NIC-X',driverVersion:'12.34',dhcpEnabled:true,dhcpServer:'192.168.1.1',dnsServers:['192.168.1.1']}],
-        networkEgress:{defaultIpv4Interface:'Ethernet',ipv4:{address:'1.2.3.4',status:'ok',interfaceName:'Ethernet',localAddress:'192.168.1.5',isVirtual:false},ipv6:{status:'unavailable',error:'公网 IPv6 查询未成功（ENETUNREACH）'}}
     };
     const app=page({hardware});await app.initialize();
     const rows=new Map(app.elements.get('hw-content').children.map(row=>row.children.map(part=>part.textContent)));
@@ -79,8 +78,8 @@ test('renders and saves component inventory, public IP, DNS, DHCP and actual con
     assert.match(rows.get('网卡信息'),/NICBrand.*NIC-X.*12.34.*DHCP.*192.168.1.1/s);
     assert.match(rows.get('显示器信息'),/DEL.*DISPLAY-X.*23.8/s);
     assert.equal(rows.get('公网出口 IPv4'),'1.2.3.4');
-    assert.match(rows.get('公网出口 IPv6'),/ENETUNREACH/);
-    assert.match(rows.get('实际网络出口'),/Ethernet.*192.168.1.5/s);
+    assert.equal(rows.has('公网出口 IPv6'),false);
+    assert.equal(rows.has('实际网络出口'),false);
     assert.equal(rows.get('系统 DNS'),'192.168.1.1');
     for(const key of Object.keys(hardware)) assert.deepEqual(app.saves[0][key],hardware[key]);
 });
@@ -94,16 +93,27 @@ test('onboard memory and unknown fields do not render fictional empty slots or z
     assert.doesNotMatch(rows.get('显示器信息'),/0.*英寸/);
 });
 
-test('explains an OEM CPU serial placeholder while retaining the exact legacy identity in save',async()=>{
-    const id={...identity,cpuSerialNo:'To Be Filled By O.E.M.',deviceUid:'To Be Filled By O.E.M.+BOARD123+DISK123'};
-    const app=page({record:{...existing,...id},deviceIdentity:id,hardware:{...id,cpuIdentifier:'BFEBFBFF000A0655'}});
-    await app.initialize();
+test('saves CPU identifier and physical disk serial and removes retired UI fields',async()=>{
+    const app=page();await app.initialize();
     const rows=new Map(app.elements.get('hw-content').children.map(row=>row.children.map(part=>part.textContent)));
-    assert.match(rows.get('CPU 序列号'),/硬件未提供有效序列号/);
-    assert.equal(rows.get('CPU 标识'),'BFEBFBFF000A0655');
-    assert.equal(rows.get('系统盘序列号'),'DISK123');
-    assert.equal(app.saves[0].deviceUid,id.deviceUid);
-    assert.equal(app.saves[0].cpuSerialNo,id.cpuSerialNo);
+    assert.equal(rows.has('CPU 序列号'),false);
+    assert.equal(rows.has('系统盘序列号'),false);
+    assert.equal(rows.has('公网出口 IPv6'),false);
+    assert.equal(rows.get('CPU 标识'),'CPU123');
+    assert.equal(rows.get('硬盘序列号'),'DISK123');
+    assert.equal(app.saves[0].cpuIdentifier,'CPU123');
+    assert.equal(Object.hasOwn(app.saves[0],'cpuSerialNo'),false);
+    assert.equal(Object.hasOwn(app.saves[0],'publicIpv6'),false);
+    assert.equal(Object.hasOwn(app.saves[0],'defaultGateway'),false);
+    assert.equal(Object.hasOwn(app.saves[0],'networkEgress'),false);
+    assert.equal(rows.has('默认网关'),false);
+});
+
+test('missing identity components leave hardware visible without saving or creating a null QR',async()=>{
+    const app=page({hardware:{cpuIdentifier:null,deviceUid:null}});await app.initialize();
+    assert.equal(app.saves.length,0);
+    assert.equal(app.requests.some(url=>url.startsWith('/local/device-qr')),false);
+    assert.match(app.elements.get('hw-loading').textContent,/无法生成设备编号/);
 });
 
 test('missing, incomplete or mismatched ownership returns to the form without saving', async () => {
@@ -135,7 +145,7 @@ test('retest button starts another local test and makes the new result available
 });
 
 test('placeholder-only identities never reuse another computer ownership', async () => {
-    const app = page({deviceIdentity:{cpuSerialNo:'UNKNOWN_CPU',boardSerialNo:'To Be Filled By O.E.M.',diskSerialNo:'UNKNOWN_DISK',deviceUid:'UNKNOWN_CPU+To Be Filled By O.E.M.+UNKNOWN_DISK'}});
+    const app = page({deviceIdentity:{cpuIdentifier:'UNKNOWN_CPU',boardSerialNo:'To Be Filled By O.E.M.',diskSerialNo:'UNKNOWN_DISK',deviceUid:'UNKNOWN_CPU+To Be Filled By O.E.M.+UNKNOWN_DISK'}});
     await app.initialize();
     assert.equal(app.requests.includes('/hardwareInfor/deviceRegistration'), false);
     assert.equal(app.elements.get('step-1').classList.contains('hidden'), false);
