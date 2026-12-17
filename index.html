@@ -53,6 +53,7 @@
 
     <!-- 第一步：设备归属信息 -->
     <p id="startup-status" class="loading-tip" aria-live="polite">正在识别设备并查询已登记信息…</p>
+    <button type="button" id="startup-retry" class="btn btn-primary hidden" onclick="initializePage()">重新识别设备</button>
     <div id="step-1" class="hidden">
       <h2>请填写设备归属信息</h2>
 
@@ -96,7 +97,7 @@
         </select>
       </div>
 
-      <button type="button" class="btn btn-primary" onclick="goToStep2()">下一步：检测本机硬件配置</button>
+      <button type="button" id="continueBtn" class="btn btn-primary" onclick="goToStep2()">下一步：检测本机硬件配置</button>
     </div>
 
     <!-- 第二步：硬件与网络配置展示 -->
@@ -142,6 +143,7 @@
     const byId = id => document.getElementById(id);
     const api = '/hardwareInfor/';
     let registration;
+    let startupIdentity;
     const listRequests = new Map();
 
     async function request(url, options) {
@@ -178,7 +180,10 @@
     window.addEventListener('DOMContentLoaded', initializePage);
 
     async function initializePage() {
-      let values = null;
+      const status = byId('startup-status');
+      status.classList.remove('hidden');
+      status.textContent = '正在识别设备并查询已登记信息…';
+      byId('startup-retry').classList.add('hidden');
       try {
         const identity = await request('/local/device-identity', { signal: AbortSignal.timeout(15000) });
         const parts = [identity.cpuIdentifier, identity.boardSerialNo, identity.diskSerialNo];
@@ -187,19 +192,18 @@
         if (parts.every(part => /^(UNKNOWN_.*|to be filled by o\.?e\.?m\.?|default string|unknown|none|n\/?a|0+)$/i.test(part.trim()))) {
           throw new Error('未读取到有效硬件序列号，请手动确认设备归属');
         }
+        startupIdentity = identity;
         const { data } = await request(api + 'deviceRegistration', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(identity), signal: AbortSignal.timeout(12000)
         });
-        if (data?.deviceUid === identity.deviceUid) values = savedRegistration(data);
+        if (data === null) return showRegistrationForm();
+        if (data?.deviceUid !== identity.deviceUid) throw new Error('登记记录与当前设备编号不一致');
+        return startDetection({ values: savedRegistration(data), deviceUid: identity.deviceUid });
       } catch (error) {
-        byId('startup-status').textContent = '未能确认已登记信息，请填写或确认设备归属。';
+        status.textContent = '暂时无法确认登记信息。' + error.message;
+        byId('startup-retry').classList.remove('hidden');
       }
-      if (values) {
-        byId('startup-status').classList.add('hidden');
-        return startDetection({ values });
-      }
-      return showRegistrationForm();
     }
 
     function savedRegistration(data) {
@@ -288,6 +292,8 @@
     }
 
     async function goToStep2() {
+      const button = byId('continueBtn');
+      if (!startupIdentity || button.disabled) return;
       const external = document.querySelector('input[name="schoolType"]:checked');
       const fields = { regionId: 'areaSelect', campusId: 'schoolSelect', departmentId: 'deptSelect' };
       if (isTeachingDepartment()) {
@@ -303,6 +309,7 @@
         return;
       }
       const current = {
+        deviceUid: startupIdentity.deviceUid,
         values: {
           purpose: null,
           classroomId: null,
@@ -314,11 +321,17 @@
           isExternal: Number(external.value)
         }
       };
-      return startDetection(current);
+      button.disabled = true;
+      try {
+        return await startDetection(current);
+      } finally {
+        button.disabled = false;
+      }
     }
 
     async function startDetection(current) {
       registration = current;
+      byId('startup-status').classList.add('hidden');
       byId('step-1').classList.add('hidden');
       byId('step-2').classList.remove('hidden');
       byId('submitMsg').classList.add('hidden');
@@ -336,22 +349,35 @@
         const data = await request('/local/hardware-info');
         if (registration !== current) return;
         renderHardware(data);
-        renderDeviceQr(current, data.deviceUid);
-        const network = await initialTest;
-        if (registration !== current) return;
         if (!data.deviceUid) throw new Error('CPU 标识、主板序列号或硬盘序列号未读取到，无法生成设备编号，请重新检测');
+        if (data.deviceUid !== current.deviceUid) throw new Error('设备编号发生变化，请重启程序后重新识别');
+        renderDeviceQr(current, data.deviceUid);
+        if (!current.values) {
+          byId('submitMsg').className = 'msg-box msg-err';
+          byId('submitMsg').textContent = '数据库中的归属信息不完整，请返回补全后保存。';
+          return;
+        }
         const { cpuSerialNo, publicIpv6, defaultGateway, networkEgress, ...hardware } = data;
-        current.payload = {
-          ...hardware,
-          ...current.values,
-          ...networkSaveFields(network)
-        };
+        current.payload = { ...hardware, ...current.values };
+        await submitData();
+
+        const network = await initialTest;
+        const readings = networkSaveFields(network);
+        if (registration !== current || !Object.values(readings).some(value => value !== null)) return;
+        // A manual retry may still be saving the hardware snapshot.
+        await current.saving;
+        if (registration !== current) return;
+        Object.assign(current.payload, readings);
+        current.saved = false;
         await submitData();
       } catch (error) {
         if (registration === current) {
           byId('hw-loading').classList.remove('hidden');
           byId('hw-loading').textContent = '采集失败：' + error.message;
         }
+      } finally {
+        await initialTest;
+        if (registration === current) byId('retestBtn').disabled = false;
       }
     }
 
@@ -493,17 +519,17 @@
           row.textContent = line;
           return row;
         }));
-        byId('retestBtn').disabled = false;
       }
       return result;
     }
 
     async function retestNetwork() {
       const current = registration;
-      if (!current || current.saving) return;
+      if (!current || current.saving || byId('retestBtn').disabled) return;
       byId('retestBtn').disabled = true;
       byId('network-status-detail').textContent = '正在重新测速…';
       const network = await measureNetwork(current);
+      if (registration === current) byId('retestBtn').disabled = false;
       if (registration === current && current.payload) {
         Object.assign(current.payload, networkSaveFields(network));
         current.saved = false;
@@ -536,10 +562,14 @@
       }
     }
 
-    async function submitData() {
+    function submitData() {
       const current = registration;
-      if (!current?.payload || current.saving || current.saved) return;
-      current.saving = true;
+      if (!current?.payload || current.saved) return;
+      if (!current.saving) current.saving = saveSnapshot(current);
+      return current.saving;
+    }
+
+    async function saveSnapshot(current) {
       const button = byId('submitBtn');
       const message = byId('submitMsg');
       button.classList.add('hidden');
@@ -561,7 +591,7 @@
         button.classList.remove('hidden');
         button.disabled = false;
       } finally {
-        current.saving = false;
+        current.saving = null;
         byId('backBtn').disabled = false;
       }
     }
