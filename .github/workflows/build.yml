@@ -137,7 +137,8 @@ jobs:
           FILE_SUFFIX: ${{ matrix.file_suffix }}
         run: |
           set -euo pipefail
-          staging="dist/dmg-root"
+          work_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hw-tool-dmg.XXXXXX")"
+          staging="$work_dir/staging"
           name="硬件检测_${FILE_SUFFIX}"
           app="$staging/$name.app"
           executable="$app/Contents/MacOS/hw-tool"
@@ -177,15 +178,28 @@ jobs:
           df -h "$staging" "${TMPDIR:-/tmp}"
           staging_kib="$(du -sk "$staging" | cut -f1)"
           image_size_mib=$(( (staging_kib + 1023) / 1024 + 64 ))
-          hdiutil create -ov -size "${image_size_mib}m" -format UDZO -srcfolder "$staging" -volname "$name" "$image"
-          for attempt in 1 2 3; do
-            if hdiutil verify "$image"; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
+          for attempt in 1 2 3 4 5; do
+            candidate="$work_dir/attempt-${attempt}.dmg"
+            log="$work_dir/hdiutil.log"
+            if hdiutil create -size "${image_size_mib}m" -format UDZO -srcfolder "$staging" -volname "$name" "$candidate" >"$log" 2>&1; then
+              cat "$log"
+              for verify_attempt in 1 2 3; do
+                if hdiutil verify "$candidate"; then
+                  mv "$candidate" "$image"
+                  exit 0
+                fi
+                if [ "$verify_attempt" -lt 3 ]; then
+                  sleep "$((verify_attempt * 2))"
+                fi
+              done
               exit 1
             fi
-            sleep "$((attempt * 2))"
+            cat "$log" >&2
+            if [ "$attempt" -eq 5 ] || ! grep -Eqi 'Resource busy|Resource temporarily unavailable' "$log"; then
+              exit 1
+            fi
+            echo "镜像资源暂时占用，第 $attempt 次创建失败，稍后重试。"
+            sleep "$((attempt * 3))"
           done
       - uses: actions/upload-artifact@v4
         with:
