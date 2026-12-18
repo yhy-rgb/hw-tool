@@ -3,16 +3,7 @@ name: 自动打包 Windows 和 Mac 多环境版本
 on:
   push:
     branches: [ main, master ]
-    tags: [ 'v*.*.*' ]
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-# 同一分支新提交时，取消正在跑的旧构建，省 Actions 分钟数
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_dispatch: # 允许在网页上手动点击按钮触发打包
 
 jobs:
   build-windows:
@@ -24,36 +15,21 @@ jobs:
           - env_key: local
             env_name: 本地开发环境
             file_suffix: 本地版
-            domain: ''
           - env_key: test
             env_name: 测试环境
-            file_suffix: 测试版
             domain: ${{ vars.HW_TOOL_TEST_API_URL }}
+            file_suffix: 测试版
           - env_key: prod
             env_name: 正式环境
-            file_suffix: 正式版
-            # ⚠️ 确认是 5itt 还是 5it，之前两处出现过不同拼写
             domain: https://www.5itt.online/administration
-
+            file_suffix: 正式版
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-
       - run: npm ci
-
-      # 【关键】先写环境配置，再跑测试——否则测试里读 API_BASE_URL 会拿到空值
-      - name: 写入环境配置 (${{ matrix.env_name }})
-        env:
-          BUILD_PROFILE: ${{ matrix.env_key }}
-          BUILD_PROFILE_NAME: ${{ matrix.env_name }}
-          API_BASE_URL: ${{ matrix.domain }}
-        run: node scripts/configure-build.js
-
       - run: npm test
-
       - name: 下载并校验测速组件
         shell: pwsh
         run: |
@@ -67,13 +43,17 @@ jobs:
           }
           tar -xzf $archive -C dist speedtest-go.exe LICENSE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
+      # 【关键】打包前动态写入当前矩阵环境的配置文件
+      - name: 写入环境配置 (${{ matrix.env_name }})
+        env:
+          BUILD_PROFILE: ${{ matrix.env_key }}
+          BUILD_PROFILE_NAME: ${{ matrix.env_name }}
+          API_BASE_URL: ${{ matrix.domain }}
+        run: |
+          node scripts/configure-build.js
       - run: npm run build:sea
-
       - run: node -e "require('fs').copyFileSync(process.execPath, 'dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe')"
-
       - run: npx postject "dist/硬件配置检测_Windows_${{ matrix.file_suffix }}.exe" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
-
       - name: 生成 Windows 安装包
         env:
           BUILD_ENVIRONMENT: ${{ matrix.env_key }}
@@ -87,27 +67,17 @@ jobs:
           if (!(Test-Path -LiteralPath $compiler)) {
             $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
           }
-          $client = (Resolve-Path -LiteralPath (JoinPath 'dist' $env:CLIENT_FILE)).Path
+          $client = (Resolve-Path -LiteralPath (Join-Path 'dist' $env:CLIENT_FILE)).Path
           & $compiler "/DBuildEnvironment=$env:BUILD_ENVIRONMENT" "/DClientPath=$client" 'installer/hw-tool.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # 产物只留 3 天，避免 500MB 配额再次爆掉
       - uses: actions/upload-artifact@v4
         with:
           name: Windows_安装包_${{ matrix.file_suffix }}
           path: dist/hw-tool-setup-${{ matrix.env_key }}.exe
           if-no-files-found: error
-          retention-days: 3
-
-      # 打 tag 时额外发到 Release（不占 Actions 存储配额）
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: dist/hw-tool-setup-${{ matrix.env_key }}.exe
-          tag_name: ${{ github.ref_name }}
-          fail_on_unmatched_files: false
 
   build-mac-apple-silicon:
+    # 使用 Intel 构建机器避开 ARM 队列；最终安装包仍为 Apple Silicon ARM64。
     runs-on: macos-15-intel
     strategy:
       fail-fast: false
@@ -116,34 +86,21 @@ jobs:
           - env_key: local
             env_name: 本地开发环境
             file_suffix: 本地版
-            domain: ''
           - env_key: test
             env_name: 测试环境
-            file_suffix: 测试版
             domain: ${{ vars.HW_TOOL_TEST_API_URL }}
+            file_suffix: 测试版
           - env_key: prod
             env_name: 正式环境
-            file_suffix: 正式版
             domain: https://www.5itt.online/administration
-
+            file_suffix: 正式版
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-
       - run: npm ci
-
-      - name: 写入环境配置 (${{ matrix.env_name }})
-        env:
-          BUILD_PROFILE: ${{ matrix.env_key }}
-          BUILD_PROFILE_NAME: ${{ matrix.env_name }}
-          API_BASE_URL: ${{ matrix.domain }}
-        run: node scripts/configure-build.js
-
       - run: npm test
-
       - name: 下载并校验测速组件
         shell: bash
         run: |
@@ -153,7 +110,6 @@ jobs:
           curl --fail --location --retry 3 --output "$archive" "https://github.com/showwin/speedtest-go/releases/download/v1.8.3/speedtest-go_1.8.3_Darwin_arm64.tar.gz"
           echo "3900aa9d4c935ae87bd5be7b93bc0f19777f72e02e1997cf0c5f4f4cdd0282bd  $archive" | shasum -a 256 -c -
           tar -xzf "$archive" -C dist/speedtest-go-mac speedtest-go LICENSE
-
       - name: 下载并校验同版本 Apple Silicon Node
         shell: bash
         run: |
@@ -168,9 +124,14 @@ jobs:
           shasum -a 256 -c target.sha256
           tar -xzf "$archive" --strip-components=1 "node-${version}-darwin-arm64/bin/node"
           test "$(lipo -archs bin/node)" = arm64
-
+      - name: 写入环境配置 (${{ matrix.env_name }})
+        env:
+          BUILD_PROFILE: ${{ matrix.env_key }}
+          BUILD_PROFILE_NAME: ${{ matrix.env_name }}
+          API_BASE_URL: ${{ matrix.domain }}
+        run: |
+          node scripts/configure-build.js
       - run: npm run build:sea
-
       - name: 生成 Mac DMG 安装镜像
         shell: bash
         env:
@@ -242,17 +203,8 @@ jobs:
             echo "镜像资源暂时占用，第 $attempt 次创建失败，稍后重试。"
             sleep "$((attempt * 3))"
           done
-
       - uses: actions/upload-artifact@v4
         with:
           name: Mac_安装包_${{ matrix.file_suffix }}
           path: dist/hw-tool-mac-${{ matrix.env_key }}.dmg
           if-no-files-found: error
-          retention-days: 3
-
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: dist/hw-tool-mac-${{ matrix.env_key }}.dmg
-          tag_name: ${{ github.ref_name }}
-          fail_on_unmatched_files: false
