@@ -13,16 +13,19 @@
     .form-group { margin-bottom: 16px; }
     label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; color: #334155; }
     label .req { color: #ef4444; margin-left: 2px; }
-    select, input[type="text"] { width: 100%; padding: 10px 12px; font-size: 14px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; outline: none; }
-    select:focus, input[type="text"]:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12); }
+    select, input[type="text"], input[type="date"], input[type="file"] { width: 100%; padding: 10px 12px; font-size: 14px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; }
+    select:focus-visible, input:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+    .field-hint { margin-top: 5px; font-size: 12px; color: #64748b; overflow-wrap: anywhere; }
+    .attachment-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 13px; color: #334155; }
+    .attachment-row span { min-width: 0; overflow-wrap: anywhere; }
+    .attachment-remove { padding: 4px 8px; border: 1px solid #fecaca; border-radius: 4px; background: #fff; color: #991b1b; cursor: pointer; flex-shrink: 0; }
+    .attachment-remove:hover { background: #fef2f2; }
     .radio-group { display: flex; gap: 20px; padding: 6px 0; font-size: 14px; }
     .radio-group label { display: flex; align-items: center; gap: 6px; font-weight: normal; cursor: pointer; margin: 0; }
     .btn { display: inline-flex; align-items: center; justify-content: center; padding: 11px 20px; font-size: 15px; font-weight: 600; border-radius: 8px; border: none; cursor: pointer; transition: all 0.2s; }
     .btn-primary { width: 100%; background: #2563eb; color: #fff; margin-top: 10px; }
     .btn-primary:hover { background: #1d4ed8; }
     .btn-primary:disabled { background: #94a3b8; cursor: not-allowed; }
-    .btn-back { background: #f1f5f9; color: #475569; padding: 7px 14px; font-size: 13px; margin-bottom: 14px; border: 1px solid #cbd5e1; }
-    .btn-back:hover { background: #e2e8f0; }
     .hidden { display: none !important; }
     .hw-grid { margin-bottom: 18px; }
     .hw-item { display: grid; grid-template-columns: minmax(110px, 34%) minmax(0, 1fr); gap: 12px; padding: 9px 4px; border-bottom: 1px solid #e2e8f0; }
@@ -97,12 +100,48 @@
         </select>
       </div>
 
+      <div class="form-group">
+        <label for="acquisitionType">设备来源 <span class="req">*</span></label>
+        <select id="acquisitionType" required onchange="onAcquisitionChange()">
+          <option value="">请选择设备来源</option>
+          <option value="existing">原有电脑</option>
+          <option value="purchased">新购入电脑</option>
+        </select>
+      </div>
+      <div class="form-group hidden" id="purchaseDateGroup">
+        <label for="purchaseDate">购买日期 <span class="req">*</span></label>
+        <input type="date" id="purchaseDate" min="1000-01-01" max="9999-12-31" disabled>
+      </div>
+      <div class="hidden" id="purchasedGroup">
+        <div class="form-group">
+          <label for="approvalNo">签呈号 <span class="req">*</span></label>
+          <input type="text" id="approvalNo" maxlength="128" disabled>
+        </div>
+        <div class="form-group">
+          <label for="approvalScreenshot">签呈截图 <span class="req">*</span></label>
+          <input type="file" id="approvalScreenshot" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp" aria-describedby="approvalScreenshotHint" onchange="renderAcquisitionFile('approvalScreenshot')" disabled>
+          <p class="field-hint" id="approvalScreenshotHint"></p>
+          <div class="attachment-row hidden" id="approvalScreenshotRow">
+            <span id="approvalScreenshotFilename" aria-live="polite"></span>
+            <button class="attachment-remove hidden" id="approvalScreenshotDelete" type="button" aria-label="删除本次选择的签呈截图" onclick="removeAcquisitionFile('approvalScreenshot')">删除</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="configurationList">配置清单 <span class="req">*</span></label>
+          <input type="file" id="configurationList" accept=".xls,.xlsx,.doc,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp" aria-describedby="configurationListHint" onchange="renderAcquisitionFile('configurationList')" disabled>
+          <p class="field-hint" id="configurationListHint"></p>
+          <div class="attachment-row hidden" id="configurationListRow">
+            <span id="configurationListFilename" aria-live="polite"></span>
+            <button class="attachment-remove hidden" id="configurationListDelete" type="button" aria-label="删除本次选择的配置清单" onclick="removeAcquisitionFile('configurationList')">删除</button>
+          </div>
+        </div>
+      </div>
+      <p class="msg-box msg-err hidden" id="acquisitionError" role="alert"></p>
       <button type="button" id="continueBtn" class="btn btn-primary" onclick="goToStep2()">下一步：检测本机硬件配置</button>
     </div>
 
     <!-- 第二步：硬件与网络配置展示 -->
     <div id="step-2" class="hidden">
-      <button type="button" class="btn btn-back" id="backBtn" onclick="backToStep1()">← 返回修改归属信息</button>
       <h2>第二步：本机配置与保存状态</h2>
 
       <!-- 服务器网络连通性测试卡片 -->
@@ -145,12 +184,20 @@
     let registration;
     let startupIdentity;
     const listRequests = new Map();
+    const acquisitionFiles = {
+      approvalScreenshot: { label: '签呈截图', formats: 'PNG、JPG、WebP、GIF、BMP' },
+      configurationList: { label: '配置清单', formats: 'Excel、Word、截图、PDF' }
+    };
 
     async function request(url, options) {
-      const res = await fetch(url, options);
-      const body = await res.json();
+      const headers = { ...options?.headers, 'X-Hw-Tool': '1' };
+      const res = await fetch(url, { ...options, headers });
+      const body = await res.json().catch(error => {
+        if (res.ok) throw error;
+        return {};
+      });
       if (!res.ok || (body.code !== undefined && ![0, '0'].includes(body.code))) {
-        throw new Error(body.msg || '请求失败（HTTP ' + res.status + '）');
+        throw new Error(body.msg || body.message || (res.status === 413 ? '文件超过服务器允许的大小（HTTP 413）' : '请求失败（HTTP ' + res.status + '）'));
       }
       return body;
     }
@@ -199,49 +246,83 @@
         });
         if (data === null) return showRegistrationForm();
         if (data?.deviceUid !== identity.deviceUid) throw new Error('登记记录与当前设备编号不一致');
-        return startDetection({ values: savedRegistration(data), deviceUid: identity.deviceUid });
+        return startDetection({ deviceUid: identity.deviceUid });
       } catch (error) {
         status.textContent = '暂时无法确认登记信息。' + error.message;
         byId('startup-retry').classList.remove('hidden');
       }
     }
 
-    function savedRegistration(data) {
-      const values = {};
-      for (const key of ['regionId', 'campusId', 'departmentId', 'isExternal']) {
-        if (data[key] == null || data[key] === '' || !Number.isSafeInteger(Number(data[key])) || Number(data[key]) < 0) return null;
-        values[key] = Number(data[key]);
-      }
-      if (![0, 1].includes(values.isExternal)) return null;
-      values.purpose = data.purpose == null ? null : Number(data.purpose);
-      values.classroomId = data.classroomId == null ? null : Number(data.classroomId);
-      if (values.purpose !== null && ![1, 2].includes(values.purpose)) return null;
-      if (values.classroomId !== null && !Number.isSafeInteger(values.classroomId)) return null;
-      for (const key of ['cityName', 'campusName', 'departmentName', 'classroomName']) values[key] = data[key] || null;
-      const teaching = ['教学部', '教学部门'].includes(values.departmentName?.trim());
-      if (teaching && (values.purpose === null || (values.purpose === 2 && values.classroomId === null))) return null;
-      return values;
-    }
-
-    async function showRegistrationForm(values) {
+    async function showRegistrationForm() {
       byId('step-1').classList.remove('hidden');
       byId('step-2').classList.add('hidden');
       byId('usageSelect').selectedIndex = -1;
+      byId('acquisitionType').value = '';
+      byId('purchaseDate').value = '';
+      byId('approvalNo').value = '';
+      onAcquisitionChange();
       await Promise.all([
         loadList('areaSelect', 'cityInfo', 'cityId', 'cityName'),
         loadList('deptSelect', 'deptInfo', 'deptId', 'deptName')
       ]);
       byId('startup-status').classList.add('hidden');
-      if (!values) return;
-      byId('areaSelect').value = String(values.regionId);
-      await onAreaChange();
-      byId('schoolSelect').value = String(values.campusId);
-      byId('deptSelect').value = String(values.departmentId);
-      document.querySelector('input[name="schoolType"][value="' + values.isExternal + '"]').checked = true;
-      onDeptChange();
-      if (values.purpose != null) byId('usageSelect').value = String(values.purpose);
-      await onUsageChange();
-      if (values.classroomId != null) byId('classroomSelect').value = String(values.classroomId);
+    }
+
+    function onAcquisitionChange() {
+      const type = byId('acquisitionType').value;
+      const existing = type === 'existing';
+      const purchased = type === 'purchased';
+      byId('purchaseDateGroup').classList.toggle('hidden', !existing);
+      byId('purchasedGroup').classList.toggle('hidden', !purchased);
+      byId('purchaseDate').disabled = !existing;
+      byId('purchaseDate').required = existing;
+      byId('approvalNo').disabled = !purchased;
+      byId('approvalNo').required = purchased;
+      for (const [id, { formats }] of Object.entries(acquisitionFiles)) {
+        byId(id).disabled = !purchased;
+        byId(id).required = purchased;
+        byId(id + 'Hint').textContent = '支持' + formats + '，限 1 个文件，最大 5 MiB。';
+        renderAcquisitionFile(id);
+      }
+      byId('acquisitionError').classList.add('hidden');
+    }
+
+    function renderAcquisitionFile(id) {
+      const selected = byId(id).files?.[0];
+      byId(id + 'Filename').textContent = selected?.name || '';
+      byId(id + 'Row').classList.toggle('hidden', !selected);
+      byId(id + 'Delete').classList.toggle('hidden', !selected);
+    }
+
+    function removeAcquisitionFile(id) {
+      byId(id).value = '';
+      renderAcquisitionFile(id);
+      byId(id).focus();
+    }
+
+    function readAcquisition() {
+      const acquisitionType = byId('acquisitionType').value;
+      if (acquisitionType === 'existing') {
+        const input = byId('purchaseDate');
+        const purchaseDate = input.value;
+        if (!purchaseDate || input.validity?.valid === false) throw new Error('请填写有效的购买日期');
+        return { acquisitionType, purchaseDate, files: {} };
+      }
+      if (acquisitionType !== 'purchased') throw new Error('请选择设备来源');
+      const approvalNo = byId('approvalNo').value.trim();
+      if (!approvalNo || approvalNo.length > 128) throw new Error('请填写签呈号，最多 128 个字符');
+      const files = {};
+      for (const [id, { label }] of Object.entries(acquisitionFiles)) {
+        const input = byId(id);
+        if (input.files?.length > 1) throw new Error(label + '只能上传 1 个文件');
+        const file = input.files?.[0];
+        if (!file || !file.size) throw new Error('请上传' + label);
+        const extension = '.' + file.name.split('.').pop().toLowerCase();
+        if (!input.accept.split(',').includes(extension)) throw new Error(label + '的文件格式不支持');
+        if (file.size > 5 * 1024 ** 2) throw new Error(label + '不能超过 5 MiB');
+        files[id] = file;
+      }
+      return { acquisitionType, approvalNo, files };
     }
 
     function onAreaChange() {
@@ -308,8 +389,19 @@
         alert('请选择地区、分校、分校性质、部门、用途及适用的教室');
         return;
       }
+      const acquisitionError = byId('acquisitionError');
+      acquisitionError.classList.add('hidden');
+      let acquisition;
+      try {
+        acquisition = readAcquisition();
+      } catch (error) {
+        acquisitionError.textContent = error.message;
+        acquisitionError.classList.remove('hidden');
+        return;
+      }
       const current = {
         deviceUid: startupIdentity.deviceUid,
+        acquisition,
         values: {
           purpose: null,
           classroomId: null,
@@ -352,13 +444,8 @@
         if (!data.deviceUid) throw new Error('CPU 标识、主板序列号或硬盘序列号未读取到，无法生成设备编号，请重新检测');
         if (data.deviceUid !== current.deviceUid) throw new Error('设备编号发生变化，请重启程序后重新识别');
         renderDeviceQr(current, data.deviceUid);
-        if (!current.values) {
-          byId('submitMsg').className = 'msg-box msg-err';
-          byId('submitMsg').textContent = '数据库中的归属信息不完整，请返回补全后保存。';
-          return;
-        }
         const { cpuSerialNo, publicIpv6, defaultGateway, networkEgress, ...hardware } = data;
-        current.payload = { ...hardware, ...current.values };
+        current.payload = hardware;
         await submitData();
 
         const network = await initialTest;
@@ -379,12 +466,6 @@
         await initialTest;
         if (registration === current) byId('retestBtn').disabled = false;
       }
-    }
-
-    function backToStep1() {
-      const values = registration?.values;
-      registration = null;
-      return showRegistrationForm(values);
     }
 
     function renderHardware(data) {
@@ -532,12 +613,10 @@
       if (registration === current) byId('retestBtn').disabled = false;
       if (registration === current && current.payload) {
         Object.assign(current.payload, networkSaveFields(network));
+        await current.saving;
+        if (registration !== current) return network;
         current.saved = false;
-        byId('submitMsg').className = 'msg-box';
-        byId('submitMsg').textContent = '测速已更新，请保存最新结果。';
-        byId('submitBtn').textContent = '保存最新测速结果';
-        byId('submitBtn').classList.remove('hidden');
-        byId('submitBtn').disabled = false;
+        await submitData();
       }
       return network;
     }
@@ -573,15 +652,24 @@
       const button = byId('submitBtn');
       const message = byId('submitMsg');
       button.classList.add('hidden');
-      byId('backBtn').disabled = true;
       message.className = 'msg-box';
       message.textContent = '正在保存…';
       try {
-        await request(api + 'saveDeviceScan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(current.payload)
-        });
+        if (current.acquisition && !current.acquisitionSaved) {
+          const { files, ...details } = current.acquisition;
+          const body = new FormData();
+          body.append('device', new Blob([JSON.stringify({ ...current.payload, ...current.values })], { type: 'application/json' }));
+          for (const [key, value] of Object.entries(details)) body.append(key, value);
+          for (const [key, file] of Object.entries(files)) body.set(key, file);
+          const { data } = await request(api + 'saveDeviceScanWithFiles', { method: 'POST', body });
+          if (data?.acquisitionType !== details.acquisitionType) throw new Error('后端未确认设备来源资料保存成功');
+          current.acquisitionSaved = true;
+          for (const id of Object.keys(acquisitionFiles)) byId(id).value = '';
+        } else {
+          await request(api + 'deviceTelemetry', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(current.payload)
+          });
+        }
         current.saved = true;
         message.classList.add('msg-ok');
         message.textContent = '设备配置已保存。';
@@ -592,7 +680,6 @@
         button.disabled = false;
       } finally {
         current.saving = null;
-        byId('backBtn').disabled = false;
       }
     }
   </script>

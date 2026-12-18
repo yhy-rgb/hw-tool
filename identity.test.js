@@ -39,3 +39,11 @@ test('disk selection ignores array order and USB disks; missing identifiers cann
     assert.equal(buildDeviceIdentity({}, {serial:'To Be Filled By O.E.M.'},disks,{cpuIdentifier:'FEATURES'}).deviceUid,null);
     assert.equal(buildDeviceIdentity({}, {serial:'BOARD123'},disks,{}).deviceUid,null);
 });
+
+test('Mac identity uses platform data when component identifiers are unavailable',()=>{
+    const platform={platformUuid:'AABB-CCDD',platformSerial:'MAC123'};
+    const result=buildDeviceIdentity({}, {}, [], platform);
+    assert.equal(result.deviceUid,'MAC-AABB-CCDD+MAC123+MAC-STORAGE-AABB-CCDD');
+    assert.equal(buildDeviceIdentity({}, {}, [{serialNum:'SSD123'}], platform).diskSerialNo,'SSD123');
+    assert.notEqual(buildDeviceIdentity({}, {}, [], {platformUuid:'OTHER'}).deviceUid,result.deviceUid);
+});

@@ -21,11 +21,13 @@ function buildDeviceIdentity(cpu, baseboard, disks, identifiers = {}) {
         const cleaned = text(value);
         return cleaned && cleanDeviceModel(cleaned) && !/^(UNKNOWN_.*|0+|f{8,})$/i.test(cleaned) && !cleaned.includes('+') ? cleaned : null;
     };
-    const cpuIdentifier = valid(identifiers.cpuIdentifier);
-    const boardSerialNo = valid(baseboard.serial);
+    const platformIdentity = valid(identifiers.platformUuid) || valid(identifiers.platformSerial);
+    const cpuIdentifier = valid(identifiers.cpuIdentifier) || (platformIdentity && 'MAC-' + platformIdentity);
+    const boardSerialNo = valid(baseboard.serial) || valid(identifiers.platformSerial)
+        || (platformIdentity && 'MAC-BOARD-' + platformIdentity);
     const serials = list(disks).filter(disk => !/usb/i.test(disk.interfaceType || '') && disk.removable !== true)
         .map(disk => valid(disk.serialNum)).filter(Boolean).sort();
-    const diskSerialNo = serials[0] || null;
+    const diskSerialNo = serials[0] || (platformIdentity && 'MAC-STORAGE-' + platformIdentity);
     return { cpuIdentifier, boardSerialNo, diskSerialNo,
         deviceUid: cpuIdentifier && boardSerialNo && diskSerialNo ? [cpuIdentifier,boardSerialNo,diskSerialNo].join('+') : null };
 }

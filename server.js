@@ -6,6 +6,7 @@ const si = require('systeminformation');
 const os = require('node:os');
 const { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails, buildDeviceIdentity } = require('./hardware-info');
 const { collectNetworkDetails } = require('./network-details');
+const { createDeviceAccess, routes: deviceRoutes } = require('./device-access');
 
 let sea = null;
 try { sea = require('node:sea'); } catch (e) {}
@@ -21,11 +22,12 @@ function getEnvConfig() {
             return JSON.parse(fs.readFileSync(configPath, 'utf8'));
         }
     } catch (e) {}
-    return { envKey: 'local', envName: '本地开发环境', domain: 'http://172.16.10.122:10101/administration' };
+    return { envKey: 'local', envName: '本地开发环境', domain: 'http://127.0.0.1:10101/administration' };
 }
 
 const CURRENT_ENV = getEnvConfig();
-const BACKEND_DOMAIN = CURRENT_ENV.domain.replace(/\/$/, '');
+const BACKEND_DOMAIN = (CURRENT_ENV.envKey === 'local' && process.env.HW_TOOL_BACKEND_URL || CURRENT_ENV.domain).replace(/\/$/, '');
+const deviceAccess = createDeviceAccess(BACKEND_DOMAIN, CURRENT_ENV.envKey);
 const { runNetworkTest } = require('./network-test');
 const QRCode = require('qrcode');
 
@@ -79,6 +81,16 @@ function getDefaultBrowser() {
 }
 
 async function readHardwareIdentifiers() {
+    if (process.platform === 'darwin') {
+        return new Promise(resolve => {
+            execFile('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { timeout: 5000 }, (error, stdout) => {
+                if (error) return resolve({});
+                const platformUuid = stdout.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)?.[1];
+                const platformSerial = stdout.match(/"IOPlatformSerialNumber"\s*=\s*"([^"]+)"/)?.[1];
+                resolve({ platformUuid, platformSerial });
+            });
+        });
+    }
     if (process.platform !== 'win32') return {};
     const command = [
         '$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1',
@@ -176,6 +188,13 @@ async function collectAllInfo() {
 // ================= 5. 本地 HTTP 服务与接口路由 =================
 const server = http.createServer(async (req, res) => {
     try {
+        const localHost = '127.0.0.1:' + req.socket.localPort;
+        if (req.headers.host !== localHost || (req.method === 'POST' &&
+            (req.headers['x-hw-tool'] !== '1' || (req.headers.origin && req.headers.origin !== 'http://' + localHost)))) {
+            res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ code: 1, msg: '请求来源无权访问本机硬件检测服务' }));
+            return;
+        }
         if (req.url === '/local/device-identity' && req.method === 'GET') {
             const [cpu, board, disks] = await Promise.all([
                 si.cpu(), si.baseboard(), si.diskLayout(),
@@ -201,6 +220,7 @@ const server = http.createServer(async (req, res) => {
             }
             const detail = new URL((CURRENT_ENV.detailBaseUrl || BACKEND_DOMAIN).replace(/\/$/, '') + '/hardwareInfor/deviceDetail');
             detail.searchParams.set('uid', uid);
+            detail.searchParams.set('sig', deviceAccess.signDeviceDetail(uid));
             const image = await QRCode.toDataURL(detail.href, { width: 256, margin: 4 });
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ image }));
@@ -215,28 +235,55 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (req.url.startsWith('/hardwareInfor/')) {
-            const targetUrl = BACKEND_DOMAIN + req.url;
+            const route = new URL(req.url, 'http://127.0.0.1');
+            if (deviceRoutes.get(route.pathname) !== req.method) {
+                res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ code: 1, msg: '设备接口不存在' }));
+                return;
+            }
+            const targetUrl = BACKEND_DOMAIN + route.pathname + route.search;
             if (req.method === 'GET') {
-                const backendRes = await fetch(targetUrl, { signal: AbortSignal.timeout(10000) });
+                const backendRes = await fetch(targetUrl, { signal: AbortSignal.timeout(10000), headers: deviceAccess.headers(), redirect: 'error' });
                 const text = await backendRes.text();
                 res.writeHead(backendRes.status, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(text);
             } else if (req.method === 'POST') {
-                let body = '';
-                req.on('data', chunk => { body += chunk; });
+                const contentType = req.headers['content-type'] || 'application/json';
+                const hasFiles = route.pathname === '/hardwareInfor/saveDeviceScanWithFiles';
+                if (hasFiles && !/^multipart\/form-data\s*;/i.test(contentType)) {
+                    res.writeHead(415, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ code: 1, msg: '文件上传需要 multipart/form-data' }));
+                    return;
+                }
+                const limit = 11 * 1024 ** 2;
+                const chunks = [];
+                let size = 0;
+                req.on('data', chunk => {
+                    if (size > limit) return;
+                    size += chunk.length;
+                    if (size > limit) {
+                        chunks.length = 0;
+                        res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ code: 1, msg: '提交内容超过 11 MB' }));
+                        return;
+                    }
+                    chunks.push(chunk);
+                });
                 req.on('end', async () => {
+                    if (size > limit) return;
                     try {
                         const backendRes = await fetch(targetUrl, {
                             method: 'POST',
-                            signal: AbortSignal.timeout(15000),
-                            headers: { 'Content-Type': 'application/json' },
-                            body: body
+                            signal: AbortSignal.timeout(hasFiles ? 90000 : 15000),
+                            headers: { 'Content-Type': hasFiles ? contentType : 'application/json', ...deviceAccess.headers() },
+                            body: Buffer.concat(chunks, size),
+                            redirect: 'error'
                         });
                         const text = await backendRes.text();
-                        res.writeHead(backendRes.status, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.writeHead(backendRes.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
                         res.end(text);
                     } catch (err) {
-                        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.writeHead(err.status || 502, { 'Content-Type': 'application/json; charset=utf-8' });
                         res.end(JSON.stringify({ code: 1, msg: '请求后端保存接口失败 (' + targetUrl + '): ' + err.message }));
                     }
                 });
@@ -247,7 +294,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(getHtmlContent());
     } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(err.status || 500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ code: 1, msg: err.message }));
     }
 });
