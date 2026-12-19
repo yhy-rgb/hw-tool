@@ -1,6 +1,6 @@
 # 保存设备检测信息和附件
 
-通过网关调用 `POST /administration/hardwareInfor/saveDeviceScanWithFiles`。请求使用 `multipart/form-data`，用于新增或更新设备检测信息和设备来源资料。附件存入 OSS，`device_scan_acquisition` 保存文件名和 OSS 对象路径。
+通过网关调用 `POST /devicescan/hardwareInfor/saveDeviceScanWithFiles`。请求使用 `multipart/form-data`，用于新增或更新设备检测信息和设备来源资料。附件存入 OSS，`device_scan_acquisition` 保存文件名和 OSS 对象路径。
 
 ## 请求头
 
@@ -49,7 +49,7 @@ form.set('approvalNo', 'QC-2026-001')
 form.set('approvalScreenshot', screenshotFile)
 form.set('configurationList', configurationFile)
 
-const response = await fetch('/administration/hardwareInfor/saveDeviceScanWithFiles', {
+const response = await fetch('/devicescan/hardwareInfor/saveDeviceScanWithFiles', {
   method: 'POST',
   headers: signedHeaders,
   body: form
@@ -87,4 +87,4 @@ if (!response.ok || result.code !== 0) throw new Error(result.msg || '保存设�
 
 验签失败时，响应体 `code` 为 `400`（参数错误）、`401`（签名时间无效）或 `402`（签名认证失败）。提交方应同时检查 HTTP 状态和响应体 `code`，并展示 `msg`。
 
-查看附件时，通过已登录的管理后台向 `POST /administration/hardwareInfor/deviceAcquisitionViewUrl` 提交 `{"path":"返回的 OSS 路径"}`。成功响应的 `data` 是临时查看地址。
+查看附件时，通过已登录的管理后台向 `POST /devicescan/hardwareInfor/deviceAcquisitionViewUrl` 提交 `{"path":"返回的 OSS 路径"}`。成功响应的 `data` 是临时查看地址。
