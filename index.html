@@ -16,6 +16,7 @@
     select, input[type="text"], input[type="date"], input[type="file"] { width: 100%; padding: 10px 12px; font-size: 14px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; }
     select:focus-visible, input:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
     .field-hint { margin-top: 5px; font-size: 12px; color: #64748b; overflow-wrap: anywhere; }
+    .field-error { color: #b91c1c; }
     .attachment-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 13px; color: #334155; }
     .attachment-row span { min-width: 0; overflow-wrap: anywhere; }
     .attachment-remove { padding: 4px 8px; border: 1px solid #fecaca; border-radius: 4px; background: #fff; color: #991b1b; cursor: pointer; flex-shrink: 0; }
@@ -73,9 +74,15 @@
           <option value="">-- 请先选择地区 --</option>
         </select>
         <div class="radio-group" style="margin-top: 8px;">
-          <label><input type="radio" name="schoolType" value="0"> 本校</label>
-          <label><input type="radio" name="schoolType" value="1"> 外挂</label>
+          <label><input type="radio" name="schoolType" value="0" onchange="onSchoolTypeChange()"> 本校</label>
+          <label><input type="radio" name="schoolType" value="1" onchange="onSchoolTypeChange()"> 外挂</label>
         </div>
+      </div>
+
+      <div class="form-group hidden" id="externalAddressGroup">
+        <label for="externalAddress">外挂地点 <span class="req">*</span></label>
+        <input type="text" id="externalAddress" maxlength="500" aria-describedby="externalAddressError" oninput="byId('externalAddressError').textContent = ''" disabled>
+        <p class="field-hint field-error" id="externalAddressError" role="alert"></p>
       </div>
 
       <div class="form-group">
@@ -103,14 +110,15 @@
       <div class="form-group">
         <label for="acquisitionType">设备来源 <span class="req">*</span></label>
         <select id="acquisitionType" required onchange="onAcquisitionChange()">
-          <option value="">请选择设备来源</option>
           <option value="existing">原有电脑</option>
           <option value="purchased">新购入电脑</option>
         </select>
       </div>
       <div class="form-group hidden" id="purchaseDateGroup">
         <label for="purchaseDate">购买日期 <span class="req">*</span></label>
-        <input type="date" id="purchaseDate" min="1000-01-01" max="9999-12-31" disabled>
+        <input type="date" id="purchaseDate" min="1000-01-01" max="9999-12-31" autocomplete="off"
+          onclick="this.showPicker?.()" onkeydown="onPurchaseDateKeydown(event)"
+          onpaste="event.preventDefault()" ondrop="event.preventDefault()" disabled>
       </div>
       <div class="hidden" id="purchasedGroup">
         <div class="form-group">
@@ -257,9 +265,10 @@
       byId('step-1').classList.remove('hidden');
       byId('step-2').classList.add('hidden');
       byId('usageSelect').selectedIndex = -1;
-      byId('acquisitionType').value = '';
+      byId('acquisitionType').value = 'existing';
       byId('purchaseDate').value = '';
       byId('approvalNo').value = '';
+      onSchoolTypeChange();
       onAcquisitionChange();
       await Promise.all([
         loadList('areaSelect', 'cityInfo', 'cityId', 'cityName'),
@@ -287,6 +296,19 @@
       byId('acquisitionError').classList.add('hidden');
     }
 
+    function onPurchaseDateKeydown(event) {
+      if (event.key === 'Enter' || event.key === ' ' || (event.altKey && event.key === 'ArrowDown')) {
+        if (event.currentTarget.showPicker) {
+          event.preventDefault();
+          event.currentTarget.showPicker();
+        }
+        return;
+      }
+      if (event.key.length === 1 || ['Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+      }
+    }
+
     function renderAcquisitionFile(id) {
       const selected = byId(id).files?.[0];
       byId(id + 'Filename').textContent = selected?.name || '';
@@ -305,7 +327,7 @@
       if (acquisitionType === 'existing') {
         const input = byId('purchaseDate');
         const purchaseDate = input.value;
-        if (!purchaseDate || input.validity?.valid === false) throw new Error('请填写有效的购买日期');
+        if (!purchaseDate || input.validity?.valid === false) throw new Error('请选择有效的购买日期');
         return { acquisitionType, purchaseDate, files: {} };
       }
       if (acquisitionType !== 'purchased') throw new Error('请选择设备来源');
@@ -337,6 +359,15 @@
       onUsageChange();
     }
 
+    function onSchoolTypeChange() {
+      const isExternal = document.querySelector('input[name="schoolType"]:checked')?.value === '1';
+      const address = byId('externalAddress');
+      byId('externalAddressGroup').classList.toggle('hidden', !isExternal);
+      address.disabled = !isExternal;
+      address.required = isExternal;
+      byId('externalAddressError').textContent = '';
+    }
+
     function isTeachingDepartment() {
       const name = byId('deptSelect').selectedOptions[0]?.text.trim();
       return name === '教学部' || name === '教学部门';
@@ -359,6 +390,11 @@
 
     function formatBytes(bytes) {
       return ((bytes || 0) / 1024 ** 3).toFixed(2) + ' GB';
+    }
+
+    function formatDiskCapacity(bytes) {
+      if (!Number.isFinite(bytes) || bytes < 0) return '未读取到';
+      return bytes >= 10 ** 12 ? (bytes / 10 ** 12).toFixed(2) + ' TB' : (bytes / 10 ** 9).toFixed(2) + ' GB';
     }
 
     function networkSaveFields(network) {
@@ -388,6 +424,17 @@
       if (!external || Object.values(values).some(value => !Number.isSafeInteger(value) || value < 0)) {
         alert('请选择地区、分校、分校性质、部门、用途及适用的教室');
         return;
+      }
+      if (external.value === '1') {
+        const input = byId('externalAddress');
+        const address = input.value.trim();
+        const error = byId('externalAddressError');
+        error.textContent = !address ? '请填写外挂地点' : address.length > 500 ? '外挂地址不能超过 500 个字符' : '';
+        if (error.textContent) {
+          input.focus();
+          return;
+        }
+        values.externalAddress = address;
       }
       const acquisitionError = byId('acquisitionError');
       acquisitionError.classList.add('hidden');
@@ -469,16 +516,16 @@
     }
 
     function renderHardware(data) {
-      const partitionsText = (data.diskPartitions || []).map(p =>
-        p.drive_letter + '（总计 ' + formatBytes(p.total_bytes) + '，可用 ' + formatBytes(p.available_bytes) + '）'
+      const volumesText = (data.diskPartitions || []).map(p =>
+        p.drive_letter + '（总计 ' + formatDiskCapacity(p.total_bytes) + '，可用 ' + formatDiskCapacity(p.available_bytes) + '）'
       ).join('\n');
       const serial = value => value?.startsWith('UNKNOWN_') ? null : value;
       const model = String(data.deviceModel || '').trim();
       const placeholderModel = /^(system product name|system model|to be filled by o\.?e\.?m\.?|default string|unknown|none|n\/?a|not specified|not available)$/i.test(model);
       const disks = (data.physicalDisks || []).map((disk, index) => [
-        '硬盘 ' + (index + 1) + '：' + [disk.manufacturer, disk.model].filter(Boolean).join(' / '),
+        '硬盘 ' + (index + 1) + '：' + [disk.manufacturer, disk.model, disk.device].filter(Boolean).join(' / '),
         disk.serialNumber ? '序列号：' + disk.serialNumber : '',
-        disk.capacityBytes ? '容量：' + formatBytes(disk.capacityBytes) : '',
+        disk.capacityBytes ? '容量：' + formatDiskCapacity(disk.capacityBytes) : '',
         [disk.mediaType, disk.interfaceType].filter(Boolean).join(' / ')
       ].filter(Boolean).join('\n')).join('\n\n');
       const modules = (data.memoryModules || []).map((memory, index) => [
@@ -517,9 +564,9 @@
         ['当前可用内存', formatBytes(data.memoryAvailableBytes)],
         ['内存条详情', modules],
         ['内存插槽', slotsText],
-        ['物理硬盘总容量', formatBytes(data.diskTotalBytes)],
+        ['物理硬盘总容量', formatDiskCapacity(data.diskTotalBytes)],
         ['每块物理硬盘', disks],
-        ['硬盘分区详情', partitionsText],
+        ['存储卷', volumesText],
         ['操作系统', data.osName],
         ['系统精确版本', data.osVersion],
         ['系统架构', data.osArch],

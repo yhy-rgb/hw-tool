@@ -6,7 +6,8 @@ const si = require('systeminformation');
 const os = require('node:os');
 const { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails, buildDeviceIdentity } = require('./hardware-info');
 const { collectNetworkDetails } = require('./network-details');
-const { createDeviceAccess, routes: deviceRoutes } = require('./device-access');
+const { buildStorageDetails, readMacStorage } = require('./storage-info');
+const { createDeviceAccess, routes: deviceRoutes, localBackendDomain } = require('./device-access');
 
 let sea = null;
 try { sea = require('node:sea'); } catch (e) {}
@@ -22,7 +23,7 @@ function getEnvConfig() {
             return JSON.parse(fs.readFileSync(configPath, 'utf8'));
         }
     } catch (e) {}
-    return { envKey: 'local', envName: '本地开发环境', domain: 'http://localhost:10101/devicescan' };
+    return { envKey: 'local', envName: '本地开发环境', domain: localBackendDomain };
 }
 
 const CURRENT_ENV = getEnvConfig();
@@ -132,31 +133,23 @@ function deviceIdentity(cpu, baseboard, diskLayout, identifiers) {
 }
 
 async function collectAllInfo() {
-    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, interfaces, memoryLayout, networkDetails] = await Promise.all([
+    const [cpu, mem, diskLayout, fsSize, osInfo, system, baseboard, graphics, interfaces, memoryLayout, networkDetails, macStorage] = await Promise.all([
         si.cpu(), si.mem(), si.diskLayout(), si.fsSize(), si.osInfo(), si.system(), si.baseboard(), si.graphics(),
         si.networkInterfaces(true).catch(() => []),
-        si.memLayout().catch(() => []), collectNetworkDetails()
+        si.memLayout().catch(() => []), collectNetworkDetails(), readMacStorage()
     ]);
     // si 的 Windows 网络查询含同步子进程；避免它阻塞标识查询的管道读取和超时处理。
     const identifiers = await readHardwareIdentifiers();
 
     const browserInfo = getDefaultBrowser();
     const identity = deviceIdentity(cpu, baseboard, diskLayout, identifiers);
-    const totalDiskBytes = diskLayout.reduce((sum, d) => sum + (d.size || 0), 0);
-
-    const diskPartitions = fsSize
-        .filter(p => p.size > 0)
-        .map(p => ({
-            drive_letter: p.mount,
-            total_bytes: Math.round(p.size),
-            available_bytes: Math.round(p.available)
-        }));
+    const { physicalDisks, diskPartitions, diskTotalBytes } = buildStorageDetails(diskLayout, fsSize, process.platform, macStorage);
 
     const gpus = (graphics.controllers || []).map(gpu => ({
         model: gpu.model || null,
         vramMb: gpu.vram > 0 ? gpu.vram : null
     }));
-    const hardwareDetails = buildHardwareDetails(diskLayout, memoryLayout, graphics.displays,
+    const hardwareDetails = buildHardwareDetails(physicalDisks, memoryLayout, graphics.displays,
         networkDetails.memorySlotCount, networkDetails.displays);
 
     const hardwareData = {
@@ -168,8 +161,8 @@ async function collectAllInfo() {
         cpuLogicalThreads: cpu.cores || 0,
         memoryTotalBytes: Math.round(mem.total || 0),
         memoryAvailableBytes: Math.round(mem.available || 0),
-        diskTotalBytes: Math.round(totalDiskBytes),
-        diskPartitions: diskPartitions,
+        diskTotalBytes,
+        diskPartitions,
         osName: osInfo.distro || '',
         osVersion: osInfo.release || '',
         osArch: osInfo.arch || '',
@@ -284,7 +277,7 @@ const server = http.createServer(async (req, res) => {
                         res.end(text);
                     } catch (err) {
                         res.writeHead(err.status || 502, { 'Content-Type': 'application/json; charset=utf-8' });
-                        res.end(JSON.stringify({ code: 1, msg: '请求后端保存接口失败 (' + targetUrl + '): ' + err.message }));
+                        res.end(JSON.stringify({ code: 1, msg: '请求后端接口失败 (' + targetUrl + '): ' + err.message }));
                     }
                 });
             }

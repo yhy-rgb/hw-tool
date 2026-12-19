@@ -1,6 +1,72 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { cleanDeviceModel, buildNetworkInfo, buildHardwareDetails } = require('./hardware-info');
+const { buildStorageDetails } = require('./storage-info');
+
+test('Mac storage reports physical disk capacity and shows each mounted APFS container only once', () => {
+    const disks = [
+        { device: 'disk0', name: 'APPLE SSD AP0256Q', size: 251000193024, serialNum: 'SSD-1' },
+        ...[4, 7, 8].map(device => ({ device: 'disk' + device, type: 'Disk Image', size: 100000000 }))
+    ];
+    const mounts = [
+        ['/dev/disk3s1s1', '/', 245107195904, 5055508480],
+        ['/dev/disk3s2', '/System/Volumes/Preboot', 245107195904, 5055508480],
+        ['/dev/disk3s5', '/System/Volumes/Data', 245107195904, 5055508480],
+        ['/dev/disk3s6', '/System/Volumes/VM', 245107195904, 5055508480],
+        ['/dev/disk4s1', '/private/tmp/homebrew-dmg', 1438605312, 573435904],
+        ['/dev/disk7s1', '/Volumes/安装镜像', 132612096, 0],
+        ['/dev/disk8s1', '/Volumes/APFS 镜像', 200237056, 66088960],
+        ['/dev/disk9s1', '/Volumes/????', 100000000000, 50000000000],
+        ['/dev/disk11s1', '/Volumes/照片', 123456789101, 50000000000],
+        ['/dev/disk11s2', '/Volumes/备份', 123456789101, 50000000000]
+    ].map(([fs, mount, size, available]) => ({ fs, mount, size, available, type: fs.includes('disk9') ? 'exfat' : 'apfs' }));
+    const physical = { AllDisksAndPartitions: [
+        { DeviceIdentifier: 'disk0', Size: 251000193024 },
+        { DeviceIdentifier: 'disk9', Size: 100000000001, Partitions: [{ DeviceIdentifier: 'disk9s1', VolumeName: '外接硬盘' }] },
+        { DeviceIdentifier: 'disk10', Size: 123456789102 }
+    ] };
+    const apfs = { Containers: [
+        { PhysicalStores: [{ DeviceIdentifier: 'disk0s2' }], CapacityCeiling: 245107195904, CapacityFree: 5055508480, Volumes: [
+            { DeviceIdentifier: 'disk3s1', Name: 'Macintosh HD', Roles: ['System'] },
+            { DeviceIdentifier: 'disk3s2', Name: 'Preboot', Roles: ['Preboot'] },
+            { DeviceIdentifier: 'disk3s5', Name: 'Data', Roles: ['Data'] },
+            { DeviceIdentifier: 'disk3s6', Name: 'VM', Roles: ['VM'] }
+        ] },
+        { PhysicalStores: [{ DeviceIdentifier: 'disk6s1' }], Volumes: [{ DeviceIdentifier: 'disk8s1', Name: 'APFS 镜像' }] },
+        { PhysicalStores: [{ DeviceIdentifier: 'disk10s1' }], CapacityCeiling: 123456789101, CapacityFree: 50000000000, Volumes: [
+            { DeviceIdentifier: 'disk11s1', Name: '照片', Roles: [] }, { DeviceIdentifier: 'disk11s2', Name: '备份', Roles: ['Backup'] }
+        ] }
+    ] };
+    const storage = buildStorageDetails(disks, mounts, 'darwin', { physical, apfs });
+    assert.deepEqual(storage.physicalDisks.map(disk => disk.device), ['disk0', 'disk9', 'disk10']);
+    assert.equal(storage.physicalDisks[0].serialNum, 'SSD-1');
+    assert.equal(storage.diskTotalBytes, 474456982127);
+    assert.deepEqual(storage.diskPartitions, [
+        { drive_letter: 'Macintosh HD（APFS）', total_bytes: 245107195904, available_bytes: 5055508480 },
+        { drive_letter: '照片、备份（APFS）', total_bytes: 123456789101, available_bytes: 50000000000 },
+        { drive_letter: '外接硬盘（EXFAT）', total_bytes: 100000000000, available_bytes: 50000000000 }
+    ]);
+
+    const fallback = buildStorageDetails(disks, mounts, 'darwin');
+    assert.equal(fallback.diskTotalBytes, 251000193024);
+    assert.deepEqual(fallback.diskPartitions, [
+        { drive_letter: '启动卷（APFS）', total_bytes: 245107195904, available_bytes: 5055508480 }
+    ]);
+});
+
+test('Windows volumes keep their drive letters and byte fields', () => {
+    const disks = [{ size: 500000000000, device: 'PhysicalDrive0' }];
+    const storage = buildStorageDetails(disks, [
+        { mount: 'C:', size: 250000000000, available: 50000000000 },
+        { mount: 'D:', size: 249000000000, available: 0 }
+    ], 'win32');
+    assert.equal(storage.physicalDisks, disks);
+    assert.equal(storage.diskTotalBytes, 500000000000);
+    assert.deepEqual(storage.diskPartitions, [
+        { drive_letter: 'C:', total_bytes: 250000000000, available_bytes: 50000000000 },
+        { drive_letter: 'D:', total_bytes: 249000000000, available_bytes: 0 }
+    ]);
+});
 
 test('omits BIOS placeholder models while preserving actual device models', () => {
     for (const model of ['System Product Name', ' To Be Filled By O.E.M. ', 'Default string', 'N/A', '', null]) {

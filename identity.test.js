@@ -4,6 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync(require('node:path').join(__dirname,'server.js'),'utf8');
 const {buildDeviceIdentity}=require('./hardware-info');
+const {buildStorageDetails}=require('./storage-info');
 const definitions=source.slice(source.indexOf('function deviceIdentity('),source.indexOf('// ================= 5.'));
 
 test('identity collection waits for other probes and selects a physical disk independently of the OS disk',async()=>{
@@ -19,7 +20,8 @@ test('identity collection waits for other probes and selects a physical disk ind
     const context=vm.createContext({si,process,buildDeviceIdentity,os:{networkInterfaces:()=>({}),hostname:()=> 'pc'},
         readHardwareIdentifiers:async()=>complete?{cpuSerial:'CPU123',cpuIdentifier:'PROCESSOR-FEATURE-ID',diskSerial:'SYSTEM-DISK'}:{},
         collectNetworkDetails:()=>probe({displays:[]}),getDefaultBrowser:()=>({}),getOsInstalledTime:()=>null,
-        cleanDeviceModel:value=>value,buildNetworkInfo:()=>({}),buildHardwareDetails:()=>({})});
+        cleanDeviceModel:value=>value,buildNetworkInfo:()=>({}),buildHardwareDetails:()=>({}),
+        buildStorageDetails,readMacStorage:async()=>null});
     vm.runInContext(definitions,context);
     const result=vm.runInContext('collectAllInfo()',context);
     complete=true;pending.forEach(resolve=>resolve());

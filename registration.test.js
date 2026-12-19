@@ -30,9 +30,11 @@ function page({ record = existing, lookupFails = false, invalidSignature = false
         if (id) elements.set(id, node);
         return node;
     }
+    const schoolType = element('schoolType');
+    schoolType.value = '0';
     const context = vm.createContext({
         console, Date, Map, URL, AbortSignal, AbortController, setInterval, clearInterval, Blob, FormData,
-        document: { getElementById: element, createElement: () => element(), querySelector: () => ({ value: '0' }) },
+        document: { getElementById: element, createElement: () => element(), querySelector: () => schoolType },
         window: { addEventListener() {} }, alert(message) { throw new Error(message); },
         Option: function(text, value) { this.text = text; this.value = value; },
         fetch: async (url, options) => {
@@ -88,6 +90,7 @@ test('a registered device bypasses registration and automatically submits hardwa
     assert.equal(app.saves[0].regionId, undefined);
     assert.equal(app.saves[0].campusId, undefined);
     assert.equal(app.saves[0].isExternal, undefined);
+    assert.equal(Object.hasOwn(app.saves[0], 'externalAddress'), false);
     assert.equal(app.requests.includes('/hardwareInfor/saveDeviceScanWithFiles'), false);
     assert.equal(app.saves[1].jitterMs, 0.38);
     assert.equal(app.saves[0].networkAdapters[0].macAddress, 'aa:bb:cc:dd:ee:ff');
@@ -147,6 +150,94 @@ test('first-page values are submitted with hardware after collection completes',
     assert.equal(app.acquisitions[0].has('approvalScreenshot'), false);
 });
 
+test('external registration requires a trimmed address of at most 500 characters and saves it with the device', async () => {
+    const app = page({ record: null });
+    await app.initialize();
+    for (const [id, value] of [['areaSelect', '1'], ['schoolSelect', '2'], ['deptSelect', '3'],
+        ['acquisitionType', 'existing'], ['purchaseDate', '2025-06-01']]) app.element(id).value = value;
+    const group = app.element('externalAddressGroup');
+    const input = app.element('externalAddress');
+    const error = app.element('externalAddressError');
+    const next = () => vm.runInContext('goToStep2()', app.context);
+    assert.equal(group.classList.contains('hidden'), true);
+    app.element('schoolType').value = '1';
+    vm.runInContext('onSchoolTypeChange()', app.context);
+    assert.equal(group.classList.contains('hidden'), false);
+    assert.equal(input.required, true);
+    assert.equal(input.disabled, false);
+
+    input.value = '   ';
+    await next();
+    assert.equal(error.textContent, '请填写外挂地点');
+    assert.equal(input.focused, true);
+    input.value = '址'.repeat(501);
+    await next();
+    assert.match(error.textContent, /不能超过 500 个字符/);
+    assert.equal(app.requests.includes('/local/hardware-info'), false);
+    assert.equal(app.saves.length, 0);
+
+    const address = '址'.repeat(500);
+    input.value = ' ' + address + ' ';
+    await next();
+    assert.equal(app.acquisitions[0].has('externalAddress'), false);
+    assert.equal(app.saves[0].isExternal, 1);
+    assert.equal(app.saves[0].externalAddress, address);
+    assert.equal(Object.hasOwn(app.saves[1], 'externalAddress'), false);
+});
+
+test('switching from an external school to an on-campus school omits the entered address', async () => {
+    const app = page({ record: null });
+    await app.initialize();
+    for (const [id, value] of [['areaSelect', '1'], ['schoolSelect', '2'], ['deptSelect', '3'],
+        ['acquisitionType', 'existing'], ['purchaseDate', '2025-06-01']]) app.element(id).value = value;
+    app.element('schoolType').value = '1';
+    vm.runInContext('onSchoolTypeChange()', app.context);
+    app.element('externalAddress').value = '外挂分校地址';
+    app.element('schoolType').value = '0';
+    vm.runInContext('onSchoolTypeChange()', app.context);
+    assert.equal(app.element('externalAddressGroup').classList.contains('hidden'), true);
+    assert.equal(app.element('externalAddress').required, false);
+    assert.equal(app.element('externalAddress').disabled, true);
+    await vm.runInContext('goToStep2()', app.context);
+    assert.equal(app.saves[0].isExternal, 0);
+    assert.equal(Object.hasOwn(app.saves[0], 'externalAddress'), false);
+});
+
+test('registration opens with only the two acquisition choices and defaults to an existing computer', async () => {
+    const app = page({ record: null });
+    await app.initialize();
+    const select = html.match(/<select id="acquisitionType"[^>]*>([\s\S]*?)<\/select>/)[1];
+    assert.deepEqual(Array.from(select.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g), option => option.slice(1)), [
+        ['existing', '原有电脑'], ['purchased', '新购入电脑']
+    ]);
+    assert.equal(app.element('acquisitionType').value, 'existing');
+    assert.equal(app.element('purchaseDateGroup').classList.contains('hidden'), false);
+    assert.equal(app.element('purchaseDate').required, true);
+});
+
+test('the purchase date keyboard shortcut opens the picker and manual date keys are blocked', () => {
+    const app = page();
+    const input = html.match(/<input type="date" id="purchaseDate"[^>]*>/)[0];
+    assert.match(input, /onpaste="event\.preventDefault\(\)"/);
+    assert.match(input, /ondrop="event\.preventDefault\(\)"/);
+    let opens = 0;
+    const press = (key, altKey = false) => {
+        let blocked = false;
+        app.context.keyEvent = {
+            key, altKey, currentTarget: { showPicker() { opens += 1; } },
+            preventDefault() { blocked = true; }
+        };
+        vm.runInContext('onPurchaseDateKeydown(keyEvent)', app.context);
+        return blocked;
+    };
+    for (const key of ['2', 'Backspace', 'Delete', 'ArrowDown', 'ArrowUp']) assert.equal(press(key), true);
+    assert.equal(opens, 0);
+    assert.equal(press('Tab'), false);
+    assert.equal(press('Enter'), true);
+    assert.equal(press('ArrowDown', true), true);
+    assert.equal(opens, 2);
+});
+
 test('the selected acquisition type requires the corresponding date or purchase documentation', async () => {
     const app = page({ record: null });
     await app.initialize();
@@ -154,10 +245,7 @@ test('the selected acquisition type requires the corresponding date or purchase 
     const next = () => vm.runInContext('goToStep2()', app.context);
     const error = app.element('acquisitionError');
     await next();
-    assert.match(error.textContent, /请选择设备来源/);
-    app.element('acquisitionType').value = 'existing';
-    await next();
-    assert.match(error.textContent, /请填写有效的购买日期/);
+    assert.match(error.textContent, /请选择有效的购买日期/);
     app.element('acquisitionType').value = 'purchased';
     await next();
     assert.match(error.textContent, /请填写签呈号/);
@@ -237,6 +325,8 @@ test('a rejected signature stops registration and leaves the retry action availa
 
 test('renders and saves component inventory, public IP, DNS, DHCP and actual connection source separately',async()=>{
     const hardware={
+        diskTotalBytes: 251000193024,
+        diskPartitions: [{ drive_letter: 'Macintosh HD（APFS）', total_bytes: 245107195904, available_bytes: 5055508480 }],
         physicalDisks:[{manufacturer:'DiskBrand',model:'NVMeDrive',serialNumber:'DISK-X',capacityBytes:1024**4,mediaType:'SSD',interfaceType:'NVMe'}],
         memoryModules:[{slot:'DIMM1',manufacturer:'RAMBrand',capacityBytes:16*1024**3,type:'DDR4',clockSpeedMhz:3200}],
         memorySlots:{totalSlots:4,usedSlots:1,freeSlots:3,onboard:false},
@@ -246,6 +336,8 @@ test('renders and saves component inventory, public IP, DNS, DHCP and actual con
     };
     const app=page({hardware});await app.initialize();
     const rows=new Map(app.elements.get('hw-content').children.map(row=>row.children.map(part=>part.textContent)));
+    assert.equal(rows.get('物理硬盘总容量'), '251.00 GB');
+    assert.match(rows.get('存储卷'), /Macintosh HD.*245\.11 GB.*5\.06 GB/);
     assert.match(rows.get('每块物理硬盘'),/DiskBrand.*NVMeDrive/s);
     assert.match(rows.get('每块物理硬盘'),/DISK-X/);
     assert.match(rows.get('内存条详情'),/RAMBrand.*DDR4/s);
