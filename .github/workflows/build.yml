@@ -17,11 +17,10 @@ jobs:
             file_suffix: 本地版
           - env_key: test
             env_name: 测试环境
-            domain: ${{ vars.HW_TOOL_TEST_API_URL }}
             file_suffix: 测试版
           - env_key: prod
             env_name: 正式环境
-            domain: https://www.5itt.online/administration
+            domain: https://www.5itt.online/devicescan
             file_suffix: 正式版
     steps:
       - uses: actions/checkout@v4
@@ -75,6 +74,7 @@ jobs:
           name: Windows_安装包_${{ matrix.file_suffix }}
           path: dist/hw-tool-setup-${{ matrix.env_key }}.exe
           if-no-files-found: error
+          retention-days: 1
 
   build-mac-apple-silicon:
     # 使用 Intel 构建机器避开 ARM 队列；最终安装包仍为 Apple Silicon ARM64。
@@ -88,11 +88,10 @@ jobs:
             file_suffix: 本地版
           - env_key: test
             env_name: 测试环境
-            domain: ${{ vars.HW_TOOL_TEST_API_URL }}
             file_suffix: 测试版
           - env_key: prod
             env_name: 正式环境
-            domain: https://www.5itt.online/administration
+            domain: https://www.5itt.online/devicescan
             file_suffix: 正式版
     steps:
       - uses: actions/checkout@v4
@@ -208,3 +207,4 @@ jobs:
           name: Mac_安装包_${{ matrix.file_suffix }}
           path: dist/hw-tool-mac-${{ matrix.env_key }}.dmg
           if-no-files-found: error
+          retention-days: 1
