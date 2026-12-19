@@ -22,7 +22,7 @@ function getEnvConfig() {
             return JSON.parse(fs.readFileSync(configPath, 'utf8'));
         }
     } catch (e) {}
-    return { envKey: 'local', envName: '本地开发环境', domain: 'http://127.0.0.1:10101/administration' };
+    return { envKey: 'local', envName: '本地开发环境', domain: 'http://localhost:10101/devicescan' };
 }
 
 const CURRENT_ENV = getEnvConfig();

@@ -2,6 +2,7 @@ const { createHash, createHmac } = require('node:crypto');
 
 const serviceCode = 'device_scan';
 const signingKey = 'device_scan_2026';
+const testBackendDomain = 'http://39.98.45.42/devicescan';
 const routes = new Map([
     ['/hardwareInfor/saveDeviceScan', 'POST'],
     ['/hardwareInfor/saveDeviceScanWithFiles', 'POST'],
@@ -13,22 +14,23 @@ const routes = new Map([
 function createDeviceAccess(domain, environment) {
     const backend = new URL(domain);
     const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(backend.hostname);
-    const protectedTransport = backend.protocol === 'https:' ||
-        (environment === 'local' && loopback && backend.protocol === 'http:');
+    const allowedTransport = backend.protocol === 'https:' ||
+        (environment === 'local' && loopback && backend.protocol === 'http:') ||
+        (environment === 'test' && backend.href.replace(/\/$/, '') === testBackendDomain);
 
-    function requireProtectedTransport() {
-        if (!protectedTransport) throw unavailable('此后台地址需要 HTTPS 才能发送签名请求');
+    function requireAllowedTransport() {
+        if (!allowedTransport) throw unavailable('此后台地址需要 HTTPS 才能发送签名请求');
     }
 
     function headers() {
-        requireProtectedTransport();
+        requireAllowedTransport();
         const time = String(Date.now());
         const sign = createHash('md5').update(serviceCode + signingKey + time, 'utf8').digest('hex');
         return { servicecode: serviceCode, time, sign };
     }
 
     function signDeviceDetail(uid) {
-        requireProtectedTransport();
+        requireAllowedTransport();
         return createHmac('sha256', signingKey).update('device-detail\n' + uid, 'utf8').digest('hex');
     }
 
@@ -39,4 +41,4 @@ function unavailable(message) {
     return Object.assign(new Error(message), { status: 503 });
 }
 
-module.exports = { createDeviceAccess, routes };
+module.exports = { createDeviceAccess, routes, testBackendDomain };

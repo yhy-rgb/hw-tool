@@ -1,9 +1,9 @@
 {
   "envKey": "local",
   "envName": "本地开发环境",
-  "domain": "http://127.0.0.1:10101/administration",
+  "domain": "http://localhost:10101/devicescan",
   "speedTest": {
-    "probePath": "/administration/hardwareInfor/deptInfo",
+    "probePath": "/devicescan/hardwareInfor/deptInfo",
     "udpEchoPort": null,
     "probeMethod": "GET"
   }
